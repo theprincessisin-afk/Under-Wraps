@@ -5,7 +5,7 @@ import {
   assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment,
 } from '@firebase/rules-unit-testing';
 import {
-  collection, deleteDoc, doc, getDoc, getDocs, orderBy, query,
+  collection, deleteDoc, doc, getDoc, getDocs, orderBy, query, type Firestore,
   serverTimestamp, setDoc, Timestamp, updateDoc, where, writeBatch,
 } from 'firebase/firestore';
 
@@ -17,6 +17,8 @@ let emulator: RulesTestEnvironment;
 const db = (uid: string, verified = true) => emulator.authenticatedContext(uid, {
   email: `${uid}@example.invalid`, email_verified: verified,
 }).firestore();
+// Rules-unit-testing exposes the compat wrapper supported by the modular SDK.
+const modular = (instance: ReturnType<typeof db>) => instance as unknown as Firestore;
 const circlePath = 'circles/c1';
 const giftPath = `${circlePath}/sharedGifts`;
 const discussionPath = `${circlePath}/discussions`;
@@ -158,7 +160,7 @@ test('personal idea, claim, purchase and removal batch transitions', async () =>
   await assertFails(deleteDoc(item));
   await assertSucceeds(updateDoc(item, { purchased: false, purchasedAt: null, updatedAt: serverTimestamp() }));
   await assertFails(deleteDoc(item));
-  await assertSucceeds(releasePersonalClaim(owner, 'owner', item.id, () => {}));
+  await assertSucceeds(releasePersonalClaim(modular(owner), 'owner', item.id, () => {}));
 });
 
 test('circle reads and queries stop after membership revocation despite stale memberUids', async () => {
@@ -285,15 +287,15 @@ test('concurrent ordinary claims admit one entry and repeat claims keep status c
   const giftRef = doc(owner, 'users/owner/gifts/gift');
   await setDoc(giftRef, { ...personalGift, ...times(), status: 'purchased' });
   const attempts = await Promise.allSettled([
-    claimPersonalGift(owner, 'owner', 'gift', false, check),
-    claimPersonalGift(secondTab, 'owner', 'gift', false, check),
+    claimPersonalGift(modular(owner), 'owner', 'gift', false, check),
+    claimPersonalGift(modular(secondTab), 'owner', 'gift', false, check),
   ]);
   const first = attempts.find((result) => result.status === 'fulfilled');
   assert.ok(first && first.status === 'fulfilled');
   assert.equal(attempts.filter((result) => result.status === 'fulfilled').length, 1);
   const [, repeat] = await Promise.all([
-    releasePersonalClaim(owner, 'owner', first.value, check),
-    claimPersonalGift(secondTab, 'owner', 'gift', true, check),
+    releasePersonalClaim(modular(owner), 'owner', first.value, check),
+    claimPersonalGift(modular(secondTab), 'owner', 'gift', true, check),
   ]);
   const status = async () => {
     const rows = await getDocs(collection(owner, 'users/owner/shoppingItems'));
@@ -301,10 +303,175 @@ test('concurrent ordinary claims admit one entry and repeat claims keep status c
     return withShoppingStatuses([gift], rows.docs.map((row) => row.data() as ShoppingItem))[0].status;
   };
   assert.equal(await status(), 'claimed');
-  await setPersonalPurchase(owner, 'owner', repeat, true, check);
-  const third = await claimPersonalGift(secondTab, 'owner', 'gift', true, check);
+  await setPersonalPurchase(modular(owner), 'owner', repeat, true, check);
+  const third = await claimPersonalGift(modular(secondTab), 'owner', 'gift', true, check);
   assert.equal(await status(), 'purchased');
-  await setPersonalPurchase(owner, 'owner', repeat, false, check);
-  await Promise.all([releasePersonalClaim(owner, 'owner', repeat, check), releasePersonalClaim(secondTab, 'owner', third, check)]);
+  await setPersonalPurchase(modular(owner), 'owner', repeat, false, check);
+  await Promise.all([releasePersonalClaim(modular(owner), 'owner', repeat, check), releasePersonalClaim(modular(secondTab), 'owner', third, check)]);
   assert.equal(await status(), 'idea');
+});
+
+test('published multi-recipient ideas and their comment queries use the same audience', async () => {
+  await seedCircle();
+  const owner = db('owner');
+  const reader = db('reader');
+  const recipient = db('recipient');
+  const ref = doc(owner, circlePath, 'sharedIdeas', 'new');
+  const data = { ...shared, id: 'new', recipientUserIds: ['recipient', 'extra0'], viewerUids: ['owner', 'reader'] };
+  await assertFails(setDoc(ref, { ...data, viewerUids: ['owner', 'recipient'], ...times() }));
+  await assertFails(setDoc(ref, { ...data, viewerUids: ['owner', 'subject'], ...times() }));
+  await assertSucceeds(setDoc(ref, { ...data, ...times() }));
+  const visible = (user: ReturnType<typeof db>, uid: string) => query(collection(user, circlePath, 'sharedIdeas'), where('viewerUids', 'array-contains', uid));
+  assert.equal((await assertSucceeds(getDocs(visible(reader, 'reader')))).size, 1);
+  assert.equal((await assertSucceeds(getDocs(visible(recipient, 'recipient')))).size, 0);
+  await assertFails(getDocs(collection(reader, circlePath, 'sharedIdeas')));
+  await assertFails(getDoc(doc(recipient, ref.path)));
+  await assertFails(updateDoc(ref, { viewerUids: ['owner', 'recipient'], updatedAt: serverTimestamp() }));
+  const giftCreatedAt = (await getDoc(ref)).data()?.createdAt;
+  const comment = doc(reader, ref.path, 'comments', 'linked');
+  await assertSucceeds(setDoc(comment, { ...discussion, id: 'linked', giftId: 'new', giftCreatedAt, ...times() }));
+  const comments = (user: ReturnType<typeof db>) => query(collection(user, ref.path, 'comments'),
+    where('giftCreatedAt', '==', giftCreatedAt), where('moderatedRemoved', '==', false));
+  assert.equal((await assertSucceeds(getDocs(comments(reader)))).size, 1);
+  await assertFails(getDocs(comments(recipient)));
+  const state = doc(reader, ref.path, 'coordination', 'state');
+  await assertSucceeds(setDoc(state, { giftCreatedAt, claimantUid: 'reader', joint: true, participants: ['reader'], updatedAt: serverTimestamp() }));
+  await assertFails(updateDoc(doc(owner, state.path), { participants: ['reader', 'guardian'], updatedAt: serverTimestamp() }));
+  await assertSucceeds(updateDoc(doc(owner, state.path), { participants: ['reader', 'owner'], updatedAt: serverTimestamp() }));
+  await assertFails(getDoc(doc(recipient, state.path)));
+  await assertSucceeds(updateDoc(doc(owner, comment.path), { moderatedRemoved: true, moderatedByUid: 'owner', updatedAt: serverTimestamp() }));
+  assert.equal((await assertSucceeds(getDocs(comments(reader)))).size, 0);
+  await assertSucceeds(deleteDoc(doc(owner, circlePath, 'members', 'reader')));
+  await assertFails(getDocs(comments(reader)));
+  await assertFails(getDocs(visible(reader, 'reader')));
+});
+
+test('accepting a circle invitation atomically binds the verified account and rejects the subject', async () => {
+  await seedCircle();
+  const owner = db('owner');
+  const invite = { inviterId: 'owner', inviterName: 'Test', inviteType: 'circle', circleId: 'c1', status: 'pending', grantsBoardAccess: false };
+  for (const uid of ['new-member', 'subject']) {
+    const inviteId = 'invite-' + uid;
+    await assertSucceeds(setDoc(doc(owner, 'invitations', inviteId), {
+      ...invite, id: inviteId, inviteeEmail: uid + '@example.invalid', ...times(),
+    }));
+    const user = db(uid);
+    const batch = writeBatch(user);
+    batch.update(doc(user, 'invitations', inviteId), { status: 'accepted', acceptedByUid: uid, updatedAt: serverTimestamp() });
+    batch.set(doc(user, circlePath, 'members', uid), { uid, circleId: 'c1', role: 'collaborator', inviteId, joinedAt: serverTimestamp() });
+    batch.set(doc(user, 'circleLinks', uid, 'entries', 'c1'), { circleId: 'c1' });
+    if (uid === 'subject') await assertFails(batch.commit());
+    else {
+      await assertSucceeds(batch.commit());
+      await assertSucceeds(getDoc(doc(user, circlePath)));
+    }
+  }
+});
+
+test('registration links only the invited account to a placeholder without sharing private fields', async () => {
+  await seedCircle();
+  const owner = db('owner');
+  const placeholder = doc(owner, 'users/owner/people/p1');
+  const applicant = db('recipient');
+  const invite = doc(owner, 'invitations', 'registration');
+  await assertSucceeds(setDoc(placeholder, { ...person, privateNotes: 'Private', ...times() }));
+  await assertSucceeds(setDoc(invite, {
+    id: invite.id, inviterId: 'owner', inviterName: 'Test', inviteeEmail: 'recipient@example.invalid',
+    inviteType: 'register', placeholderPersonId: 'p1', grantsBoardAccess: false, status: 'pending', ...times(),
+  }));
+  const link = { linkedUserId: 'recipient', registrationInviteId: invite.id, profileType: 'registered', updatedAt: serverTimestamp() };
+  await assertFails(updateDoc(placeholder, link));
+  await assertSucceeds(updateDoc(doc(applicant, invite.path), { status: 'accepted', acceptedByUid: 'recipient', updatedAt: serverTimestamp() }));
+  await assertFails(updateDoc(placeholder, { ...link, linkedUserId: 'subject' }));
+  await assertSucceeds(updateDoc(placeholder, link));
+  await assertFails(deleteDoc(placeholder));
+  await assertFails(getDoc(doc(applicant, placeholder.path)));
+});
+
+test('wishlist copies are visible to the chosen viewer and carry no claim fields', async () => {
+  await seedCircle();
+  const owner = db('owner');
+  const base = 'wishlistShares/owner/viewers/recipient/items';
+  const item = { id: 'wish', ownerId: 'owner', name: 'Test wish', categories: [], currency: 'NZD', quantity: 1, archived: false, ...times() };
+  const privateItem = doc(owner, 'users/owner/wishlists/wish');
+  await assertSucceeds(setDoc(privateItem, item));
+  await assertFails(setDoc(doc(owner, base, 'wish'), item));
+  await assertFails(setDoc(doc(owner, base, 'wish'), { ...item, claimedByUid: 'reader' }));
+  const publish = writeBatch(owner);
+  publish.update(privateItem, { sharedWith: ['recipient'], updatedAt: serverTimestamp() });
+  publish.set(doc(owner, base, 'wish'), item);
+  await assertSucceeds(publish.commit());
+  assert.equal((await assertSucceeds(getDocs(collection(db('recipient'), base)))).size, 1);
+  await assertFails(getDocs(collection(db('reader'), base)));
+  await assertFails(setDoc(doc(db('recipient'), base, 'wish'), item));
+  await assertSucceeds(deleteDoc(doc(owner, base, 'wish')));
+  assert.equal((await assertSucceeds(getDocs(collection(db('recipient'), base)))).size, 0);
+});
+
+
+test('linked placeholders immediately lose access to their existing surprise circle', async () => {
+  await seedCircle();
+  const owner = db('owner');
+  const recipient = db('recipient');
+  const privatePerson = doc(owner, 'users/owner/people/p1');
+  await setDoc(privatePerson, { ...person, ...times() });
+  const placeholderCircle = doc(owner, 'circles/placeholder');
+  const boot = writeBatch(owner);
+  boot.set(placeholderCircle, { ...circle, id: 'placeholder', subjectUserId: null, subjectPersonId: 'p1', ...times() });
+  for (const uid of ['owner', 'recipient']) boot.set(doc(owner, placeholderCircle.path, 'members', uid), {
+    uid, circleId: 'placeholder', role: uid === 'owner' ? 'creator' : 'collaborator', joinedAt: serverTimestamp(),
+  });
+  boot.set(doc(owner, 'circleLinks/owner/entries/placeholder'), { circleId: 'placeholder' });
+  await assertSucceeds(boot.commit());
+  await assertSucceeds(getDoc(doc(recipient, placeholderCircle.path)));
+  const invite = doc(owner, 'invitations/placeholder');
+  await setDoc(invite, { id: invite.id, inviterId: 'owner', inviterName: 'Test', inviteeEmail: 'recipient@example.invalid',
+    inviteType: 'register', placeholderPersonId: 'p1', grantsBoardAccess: false, status: 'pending', ...times() });
+  await updateDoc(doc(recipient, invite.path), { status: 'accepted', acceptedByUid: 'recipient', updatedAt: serverTimestamp() });
+  await updateDoc(privatePerson, { linkedUserId: 'recipient', registrationInviteId: invite.id,
+    profileType: 'registered', updatedAt: serverTimestamp() });
+  await assertFails(getDoc(doc(recipient, placeholderCircle.path)));
+  await assertFails(getDocs(query(collection(recipient, placeholderCircle.path, 'sharedIdeas'),
+    where('viewerUids', 'array-contains', 'recipient'))));
+});
+
+test('budgets and recipient allocations validate boundaries and remain private', async () => {
+  const owner = db('owner');
+  const budget = doc(owner, 'users/owner/budgets/event');
+  const budgetData = { id: 'event', ownerId: 'owner', label: 'Test', scope: 'collection', amount: 100,
+    currency: 'NZD', collectionId: 'event', ...times() };
+  await assertSucceeds(setDoc(budget, budgetData));
+  await assertFails(updateDoc(budget, { currency: 'nzd', updatedAt: serverTimestamp() }));
+  await assertFails(getDoc(doc(db('other'), budget.path)));
+  const item = doc(owner, 'users/owner/shoppingItems/item');
+  const data = { ...shopping, giftId: null, giftOwnerId: null, recipientIds: ['p1', 'p2'], unitPrice: 10, ...times() };
+  await assertFails(setDoc(item, { ...data, recipientAllocations: { p1: 3, p2: '5' } }));
+  await assertFails(setDoc(item, { ...data, recipientAllocations: { outsider: 3 } }));
+  await assertSucceeds(setDoc(item, { ...data, recipientAllocations: { p1: 3, p2: 5 } }));
+  await assertFails(getDoc(doc(db('other'), item.path)));
+});
+
+test('access requests and guardian roles do not allow self-grants or leak private reference', async () => {
+  await seedCircle();
+  const owner = db('owner');
+  const requester = db('applicant');
+  const request = doc(requester, circlePath, 'accessRequests', 'applicant');
+  await assertSucceeds(setDoc(request, { uid: 'applicant', displayName: 'Test applicant', createdAt: serverTimestamp() }));
+  await assertFails(getDoc(doc(requester, circlePath)));
+  await assertFails(getDocs(collection(db('reader'), circlePath, 'accessRequests')));
+  await assertFails(setDoc(doc(requester, circlePath, 'members', 'applicant'), {
+    uid: 'applicant', circleId: 'c1', role: 'collaborator', joinedAt: serverTimestamp(),
+  }));
+  const approval = writeBatch(owner);
+  const member = doc(owner, circlePath, 'members', 'applicant');
+  approval.set(member, { uid: 'applicant', circleId: 'c1', role: 'collaborator', joinedAt: serverTimestamp() });
+  approval.set(doc(owner, 'circleLinks/applicant/entries/c1'), { circleId: 'c1' });
+  approval.delete(doc(owner, request.path));
+  await assertSucceeds(approval.commit());
+  await assertFails(updateDoc(doc(requester, member.path), { role: 'adult_guardian' }));
+  await assertSucceeds(updateDoc(member, { role: 'adult_guardian' }));
+  await assertFails(updateDoc(doc(owner, circlePath), { sharedReference: { privateNotes: 'Not allowed' }, updatedAt: serverTimestamp() }));
+  await assertSucceeds(updateDoc(doc(owner, circlePath), { sharedReference: { interests: 'Only explicit text' }, updatedAt: serverTimestamp() }));
+  await assertSucceeds(getDoc(doc(requester, circlePath)));
+  await assertFails(getDoc(doc(db('subject'), circlePath)));
 });

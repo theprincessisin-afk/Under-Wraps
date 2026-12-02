@@ -186,6 +186,7 @@ export interface ShoppingItem {
   isJointPurchase: boolean;
   sourceWishlistRemoved: boolean;
   allocations?: RecipientAllocation[] | null;
+  recipientAllocations?: Record<string, number>;
   archived: boolean;
   purchasedAt?: Timestamp | null;
   createdAt: Timestamp;

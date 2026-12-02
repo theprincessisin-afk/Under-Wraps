@@ -1,27 +1,29 @@
 # Under Wraps security specification
 
-## Personal data
+## Personal boundary and shopping consistency
 
-Firestore denies unmatched paths by default. The verified email claim is required for writes. The authenticated UID must match the account segment of every personal document path. A query under `/users/{uid}/people`, `collections`, `gifts`, `shoppingItems`, `budgets`, `wishlists`, or `notifications` uses that same path boundary and may order by a field without filtering on a document-supplied owner. Account collection and broad collection-group reads are denied.
+Unmatched paths deny all access. Firebase Auth supplies identity. Personal subcollections authorize from the authenticated UID in the path, so an owner can query directly and order by fields. An editable record's owner, auth-linked IDs, creator and timestamps are never authority for reading a different account. Writes require the verified email claim, validate fields and enforce their allowed transitions. Private contribution, price, allocation, budget, shopping and preference fields stay under `/users/{uid}`.
 
-Document IDs, ownership and creation timestamps are checked on writes. Updates use an allowlist of affected fields and server timestamps. Private shopping links may identify a gift owned by that account. Private profile labels and relationship metadata never grant access. Only recognized fields and types are accepted in editable maps. Bounded reference and category lists validate every entry and reserve the pipe character as a separator. Shopping price overrides, contributions, flags and budgets stay inside the owner's account.
+Personal purchase status comes from whether any active linked shopping row is purchased, claimed, or absent. The stored gift status is retained as a legacy field. The official Web SDK client fences the ordinary claim's server query with a transaction on the gift document. Creating a linked row, deleting one with a live parent, or changing its archive state requires the gift's update in the same commit. Concurrent official clients cannot create two ordinary claims. Explicit repeats are allowed. The owner could deliberately create multiple rows with a custom client since the database cannot inspect a transactional query's intent. Rows still produce a consistent displayed status.
 
-## Circles and discussions
+## Circle identities
 
-A circle's subject is set by its parent document and cannot be changed by clients. Circle content requires a current membership document and an active circle. A user who is the circle's subject cannot read its content even if a legacy membership exists. Only the recorded creator can grant or revoke roles. A collaborator can leave by deleting their own membership. The creator can manage the roster and restore their own creator membership. Archived circles block content access and new memberships.
+All content is governed by the circle's active state and a current membership document. A registered subject is validated against an existing canonical account at creation and remains immutable. A circle can instead anchor its subject to the creator's private person record. After a verified registration invitation binds that placeholder to a UID, the rules exclude the linked account dynamically, including if it already had a membership. Clients cannot delete linked records. If an unlinked referenced private record disappears, circle content fails closed.
 
-A shared gift also excludes the document's subject and any UID in its immutable recipient list. An authorized author sets additional gift recipients when creating the gift. The parent circle defines the primary subject, so the author cannot override that exclusion. Gift authorship, gift scope and recipient exclusions cannot be reassigned through updates. Existing member arrays are metadata and have no permission-granting effect. Invitation acceptance never creates a membership.
+Additional recipients are exact, distinct and case-sensitive registered UIDs, validated at publication. The direct subject is independently excluded. An author cannot add any explicit recipient or the stored subject to the gift's audience, remove recipient exclusions in an update, or change authorship. Placeholder and dependant labels never confer permissions. Guarding against an authorized author intentionally entering the wrong recipient or copying known secrets is outside the confidentiality the system can provide.
 
-General discussions follow the circle boundary. Gift-linked comments additionally depend on the current visibility of the linked gift in that circle and match its immutable `createdAt` through `giftCreatedAt`. Deleting a gift, or later reusing its ID, does not expose old comments. The creator or an adult guardian with current content access can moderate. Removed comments cannot be fetched, listed, edited or restored by clients.
+Circle creation, discovery and membership are separate. Each account has a private discovery list in `circleLinks/{uid}/entries`. These links contain only an opaque circle ID and never grant access. A verified invitation matches the Auth token email exactly. Accepting a circle invitation atomically creates that user's collaborator role using the origin invitation in the same commit. Accepting a registration invite can link a placeholder through the record owner and does not confer circle membership. Access requests with an opaque circle code remain visible only to the requester or circle owner. Approval and guardian moderation require the actual creator relationship. Guardian role changes cannot promote a collaborator to creator.
 
-## Query contracts
+## Queryable gifts and private discussions
 
-| Collection | Client query contract |
+The production model uses a positive audience rather than querying for UID absence. For a fixed active circle:
+
+| Path | Query or access |
 | --- | --- |
-| Personal subcollections | Query the collection under the authenticated UID. |
-| Shared gifts | An active, non-subject member can query with both `subjectUserId == circle.subjectUserId` and `recipientUserIds == []`. Use `get` with a known ID for gifts that specify excluded users. |
-| General discussions | Query with `subjectUserId == circle.subjectUserId`, `giftId == null` and `moderatedRemoved == false`. Store an explicit null gift ID on general comments intended for listing. |
-| Gift-linked discussions | Use a known comment ID with `get`. Broad lists cannot prove that every parent gift is visible to the caller. |
-| Invitations | Query by actual inviter UID or by the verified email claim as invitee. Registration invitations cannot grant board access. Only a circle creator can issue a circle invitation. |
+| `circles/{circleId}/sharedIdeas` | Query `viewerUids array-contains auth.uid`. The parent circle and live membership must pass before any result is readable. Rules validate disjoint audience and recipient sets on every relevant write. |
+| `sharedIdeas/{giftId}/comments` | Query `giftCreatedAt == parent.createdAt` and `moderatedRemoved == false`. The fixed parent path supplies the authorization for the entire query. Moderated rows are hidden from clients and cannot be restored via client writes. |
+| `sharedIdeas/{giftId}/coordination/state` | Read under the same gift access check. A transaction claims the one coordination record. Participants in a joint purchase may add or remove only their own UID. No amount, private shopping record or payment information can be stored here. |
+| `wishlistShares/{owner}/viewers/{viewer}/items` | Only the two parties can query. Private wishlists remain owner-only. Copies contain explicitly selected details and no claim fields. The owner publishes a copy with matching viewer metadata on the private source, and the app removes tracked copies when deleting the original. |
+| Legacy `sharedGifts` and flat discussions | Unrestricted legacy gifts and general comments can be queried using the existing filters. Known-document reads enforce additional exclusions and, for linked comments, their parent generation. Their content is not automatically promoted to the new model. |
 
-For circles without a registered subject, new shared documents record a null `subjectUserId`. Firestore rules evaluate possible query results rather than filtering inaccessible documents. Broad discovery for recipient-filtered gifts and gift-linked comments requires further data model work.
+Generation binding prevents a new gift at a reused ID from exposing comments or coordination belonging to the old gift. Audience updates take effect for subsequent server access and allow newly approved members to be included deliberately by the author. An expired audience entry or leftover discovery link never overrides live membership. The app watches the selected circle's membership and clears its screens when the server removes access. The server cannot revoke bytes an authorized client previously received.

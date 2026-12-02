@@ -481,7 +481,7 @@ export const PeopleRadarView: React.FC<PeopleRadarViewProps> = ({ onAddGiftForPe
                     </button>
                   </div>
 
-                  <button
+                  {!selectedPerson.linkedUserId && <button
                     type="button"
                     onClick={() => {
                       if (!firebaseUser) return;
@@ -492,7 +492,7 @@ export const PeopleRadarView: React.FC<PeopleRadarViewProps> = ({ onAddGiftForPe
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>Delete profile</span>
-                  </button>
+                  </button>}
                 </div>
               </div>
             ) : (

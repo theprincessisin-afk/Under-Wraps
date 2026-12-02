@@ -12,6 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { BudgetPanel } from './BudgetPanel';
 import { useApp } from '../contexts/AppContext';
 import {
   createShoppingItem,
@@ -50,6 +51,7 @@ export const ShoppingListView: React.FC = () => {
   const [personalContribution, setPersonalContribution] = useState('');
   const [isJointPurchase, setIsJointPurchase] = useState(false);
   const [currency, setCurrency] = useState(profile?.preferredCurrency || 'NZD');
+  const [allocations, setAllocations] = useState<Record<string, string>>({});
   const [manualEquivalent, setManualEquivalent] = useState('');
   const [retailer, setRetailer] = useState('');
   const [branch, setBranch] = useState('');
@@ -142,6 +144,7 @@ export const ShoppingListView: React.FC = () => {
     setIsJointPurchase(false);
     setCurrency(preferredCurrency);
     setManualEquivalent('');
+    setAllocations({});
     setRetailer('');
     setBranch('');
     setUrl('');
@@ -170,6 +173,7 @@ export const ShoppingListView: React.FC = () => {
     setManualEquivalent(
       getManualEquivalent(item, preferredCurrency)?.toString() ?? ''
     );
+    setAllocations(Object.fromEntries(Object.entries(item.recipientAllocations ?? {}).map(([id, amount]) => [id, String(amount)])));
     setRetailer(item.retailer || '');
     setBranch(item.branch || '');
     setUrl(item.url || '');
@@ -204,6 +208,19 @@ export const ShoppingListView: React.FC = () => {
       return;
     }
 
+    const shared = isSharedGift && recipientIds.length > 1;
+    const allocated = Object.fromEntries(recipientIds.slice(0, 8).flatMap((id) =>
+      allocations[id]?.trim() ? [[id, Number(allocations[id])]] : []));
+    const allocationValues = Object.values(allocated);
+    const total = computeShoppingItemTotal({
+      personalContribution: parsedContrib, unitPrice: parsedUnit, quantity, isSharedGift: shared,
+    });
+    if (allocationValues.some((amount) => !Number.isFinite(amount) || amount < 0 || amount > 1000000)
+      || (allocationValues.length > 0 && (total === null || allocationValues.reduce((a, b) => a + b, 0) > total + 1e-8))) {
+      setModalError('Allocations need a known total and cannot add up to more than it.');
+      return;
+    }
+
     const preserveOtherEquivalent = editingItem?.currency === currency
       && editingItem.manualEquivalentCurrency !== preferredCurrency
       && parsedEquiv === null;
@@ -219,6 +236,7 @@ export const ShoppingListView: React.FC = () => {
         isSharedGift: recipientIds.length > 1 ? isSharedGift : false,
         unitPrice: parsedUnit,
         personalContribution: parsedContrib,
+        recipientAllocations: allocated,
         isJointPurchase,
         currency,
         ...(preserveOtherEquivalent ? {} : {
@@ -291,6 +309,8 @@ export const ShoppingListView: React.FC = () => {
       </div>
 
       {actionError && <p role="alert" className="text-sm text-[var(--uw-primary)]">{actionError}</p>}
+
+      <BudgetPanel />
 
       {/* Totals Summary Bar */}
       {filteredItems.length > 0 && (
@@ -745,6 +765,7 @@ export const ShoppingListView: React.FC = () => {
                     onChange={(e) => {
                       setCurrency(e.target.value);
                       setManualEquivalent('');
+                      setAllocations({});
                     }}
                     className="w-full rounded-xl border border-[var(--uw-border)] bg-[var(--uw-bg)] px-3 py-2.5 text-sm"
                   >
@@ -799,6 +820,20 @@ export const ShoppingListView: React.FC = () => {
                   />
                 </div>
               )}
+
+              {recipientIds.length > 1 && <fieldset className="space-y-2">
+                <legend className="text-sm font-semibold">Private recipient allocations ({currency})</legend>
+                <p className="text-xs text-[var(--uw-text-muted)]">Optional amounts for up to eight recipients. Leave a field blank if its share is unknown.</p>
+                {recipientIds.slice(0, 8).map((id) => <label key={id} className="block text-sm">
+                  {personMap.get(id)?.name ?? 'Recipient'}
+                  <input type="number" min="0" max="1000000" step="0.01"
+                    className="block w-full rounded-xl border border-[var(--uw-border)] bg-[var(--uw-bg)] px-3 py-2"
+                    value={allocations[id] ?? ''} onChange={(event) => {
+                      const amount = event.target.value;
+                      setAllocations((previous) => ({ ...previous, [id]: amount }));
+                    }} />
+                </label>)}
+              </fieldset>}
 
               {currency !== preferredCurrency && (
                 <div>

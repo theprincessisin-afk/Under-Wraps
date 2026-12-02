@@ -1,12 +1,23 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { getFirestore } from 'firebase/firestore';
+import { connectAuthEmulator, getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { connectFirestoreEmulator, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+export const useEmulators = import.meta.env.DEV && import.meta.env.VITE_USE_FIREBASE_EMULATORS === 'true';
+if (useEmulators && !['localhost', '127.0.0.1'].includes(window.location.hostname)) {
+  throw new Error('The demo emulators require a loopback browser origin.');
+}
 
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const app = initializeApp(useEmulators ? {
+  projectId: 'demo-under-wraps', apiKey: 'demo-under-wraps-api-key', authDomain: 'localhost',
+} : firebaseConfig);
+
+export const db = getFirestore(app, useEmulators ? '(default)' : firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+if (useEmulators) {
+  connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+  connectFirestoreEmulator(db, '127.0.0.1', 8787);
+}
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 

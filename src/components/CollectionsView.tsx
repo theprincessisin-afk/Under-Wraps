@@ -14,10 +14,12 @@ import { useApp } from '../contexts/AppContext';
 import {
   createCollection,
   deleteCollection,
+  reuseEventWithIdeas,
   setCollectionArchived,
   updateCollection,
 } from '../services/firestoreService';
-import type { CollectionType, EventCollection } from '../types/domain';
+import { computeShoppingItemTotal, formatMoney, type CollectionType, type EventCollection } from '../types/domain';
+import { nextAnnualDate } from '../types/planning';
 import { PersonAvatar } from './BrandVisuals';
 
 interface CollectionsViewProps {
@@ -36,6 +38,8 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({ onOpenGiftsFor
   const { firebaseUser, collections, people, gifts, shoppingItems } = useApp();
   const [tab, setTab] = useState<'active' | 'archived'>('active');
   const [formOpen, setFormOpen] = useState(false);
+  const [reuseFrom, setReuseFrom] = useState<EventCollection | null>(null);
+  const [carryIdeas, setCarryIdeas] = useState(false);
   const [editing, setEditing] = useState<EventCollection | null>(null);
 
   const [name, setName] = useState('');
@@ -55,6 +59,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({ onOpenGiftsFor
   );
 
   const openCreate = () => {
+    setReuseFrom(null);
     setEditing(null);
     setName('');
     setType('christmas');
@@ -67,6 +72,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({ onOpenGiftsFor
   };
 
   const openEdit = (col: EventCollection) => {
+    setReuseFrom(null);
     setEditing(col);
     setName(col.name);
     setType(col.type);
@@ -80,9 +86,18 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({ onOpenGiftsFor
 
   const openReuse = (col: EventCollection) => {
     setEditing(null);
+    setReuseFrom(col);
+    setCarryIdeas(true);
     setName(`${col.name} (Next)`);
     setType(col.type);
-    setEventDate('');
+    let date = '';
+    if (col.isRecurring && col.eventDate) {
+      const [year, month, day] = col.eventDate.split('-').map(Number);
+      const nextDay = new Date(year, month - 1, day + 1);
+      const today = new Date();
+      date = nextAnnualDate(col.eventDate, nextDay > today ? nextDay : today) ?? '';
+    }
+    setEventDate(date);
     setIsRecurring(col.isRecurring);
     setPersonIds(col.personIds);
     setNotes(col.notes || '');
@@ -110,6 +125,8 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({ onOpenGiftsFor
       };
       if (editing) {
         await updateCollection(firebaseUser.uid, editing.id, payload);
+      } else if (reuseFrom && carryIdeas) {
+        await reuseEventWithIdeas(firebaseUser.uid, payload, gifts.filter((gift) => gift.collectionIds.includes(reuseFrom.id)));
       } else {
         await createCollection(firebaseUser.uid, payload);
       }
@@ -292,6 +309,20 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({ onOpenGiftsFor
                     )}
                   </div>
                 </div>
+                {shoppingItems.some((item) => item.purchased && item.collectionIds.includes(col.id)) && (
+                  <details className="text-sm">
+                    <summary className="cursor-pointer font-semibold">Gift history</summary>
+                    <ul className="mt-2 space-y-1">
+                      {shoppingItems.filter((item) => item.purchased && item.collectionIds.includes(col.id)).map((item) => {
+                        const total = computeShoppingItemTotal(item);
+                        return <li key={item.id} className="flex flex-wrap justify-between gap-2">
+                          <span>{item.name}</span>
+                          <span>{total === null ? 'Price unknown' : formatMoney(total, item.currency)}</span>
+                        </li>;
+                      })}
+                    </ul>
+                  </details>
+                )}
               </div>
             );
           })}
@@ -316,6 +347,10 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({ onOpenGiftsFor
             </div>
 
             <form onSubmit={(e) => void handleSave(e)} className="p-6 space-y-4">
+              {reuseFrom && <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={carryIdeas} onChange={(event) => setCarryIdeas(event.target.checked)} />
+                Carry forward unpurchased ideas as new ideas
+              </label>}
               {saveError && <p role="alert" className="text-sm text-[var(--uw-primary)]">{saveError}</p>}
               <div>
                 <label className="block text-sm font-semibold mb-1.5" htmlFor="col-name">

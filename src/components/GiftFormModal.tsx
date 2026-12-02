@@ -9,6 +9,8 @@ import {
   type GiftIdea,
 } from '../types/domain';
 
+import { extractProductLink } from '../types/planning';
+
 interface GiftFormModalProps {
   open: boolean;
   onClose: () => void;
@@ -16,6 +18,7 @@ interface GiftFormModalProps {
   defaultPersonId?: string | null;
   defaultInbox?: boolean;
   defaultCollectionId?: string | null;
+  captureUrl?: string;
 }
 
 export const GiftFormModal: React.FC<GiftFormModalProps> = ({
@@ -25,8 +28,9 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
   defaultPersonId = null,
   defaultInbox = false,
   defaultCollectionId = null,
+  captureUrl = '',
 }) => {
-  const { firebaseUser, profile, people, collections, gifts } = useApp();
+  const { firebaseUser, profile, people, collections, gifts, shoppingItems } = useApp();
 
   const [name, setName] = useState('');
   const [isInbox, setIsInbox] = useState(false);
@@ -52,11 +56,11 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
 
   const knownRetailers = useMemo(() => {
     const set = new Set<string>();
-    for (const g of gifts) {
+    for (const g of [...gifts, ...shoppingItems]) {
       if (g.retailer?.trim()) set.add(g.retailer.trim());
     }
     return Array.from(set).sort();
-  }, [gifts]);
+  }, [gifts, shoppingItems]);
 
   useEffect(() => {
     if (!open) return;
@@ -83,16 +87,17 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
       setIsSharedGift(editingGift.isSharedGift);
       setClaimOnCreation(false);
     } else {
-      setName('');
+      const captured = captureUrl ? extractProductLink(captureUrl) : null;
+      setName(captured?.title ?? '');
       setIsInbox(defaultInbox);
       setRecipientIds(defaultPersonId ? [defaultPersonId] : []);
       setCollectionIds(defaultCollectionId ? [defaultCollectionId] : []);
       setCategories([]);
       setSuggestedPrice('');
       setCurrency(profile?.preferredCurrency || 'NZD');
-      setRetailer('');
+      setRetailer(captured?.retailer ?? '');
       setBranch('');
-      setUrl('');
+      setUrl(captured?.url ?? '');
       setPhotoUrl('');
       setDescription('');
       setNotes('');
@@ -100,12 +105,23 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
       setIsSharedGift(false);
       setClaimOnCreation(false);
     }
-  }, [open, editingGift, defaultPersonId, defaultInbox, defaultCollectionId, profile?.preferredCurrency]);
+  }, [open, editingGift, defaultPersonId, defaultInbox, defaultCollectionId, profile?.preferredCurrency, captureUrl]);
 
   if (!open || !firebaseUser) return null;
 
   const toggleItem = (list: string[], val: string, setter: (next: string[]) => void) => {
     setter(list.includes(val) ? list.filter((x) => x !== val) : [...list, val]);
+  };
+
+  const useLinkDetails = () => {
+    setError(null);
+    const details = extractProductLink(url);
+    if (!details) {
+      setError('Enter an HTTP or HTTPS product link.');
+      return;
+    }
+    if (!name.trim()) setName(details.title);
+    if (!retailer.trim()) setRetailer(details.retailer);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -413,6 +429,10 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
                 placeholder="https://..."
                 className="w-full rounded-xl border border-[var(--uw-border)] bg-[var(--uw-bg)] px-3.5 py-2.5 text-sm"
               />
+              <button type="button" onClick={useLinkDetails} disabled={!url.trim()}
+                className="mt-1 rounded-lg px-2 py-1.5 text-xs font-semibold text-[var(--uw-primary)] disabled:opacity-50">
+                Fill from link
+              </button>
             </div>
 
             <div>

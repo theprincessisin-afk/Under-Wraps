@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Calendar,
   Home,
@@ -6,6 +6,7 @@ import {
   Plus,
   Settings,
   ShoppingCart,
+  Share2,
   Users,
 } from 'lucide-react';
 import { GiftMarkIcon } from './components/BrandVisuals';
@@ -14,12 +15,16 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { GiftFormModal } from './components/GiftFormModal';
 import { GiftsAndInboxView } from './components/GiftsAndInboxView';
 import { HomeView, type NavTab } from './components/HomeView';
+import { NoticeCenter } from './components/NoticeCenter';
 import { PeopleRadarView } from './components/PeopleRadarView';
 import { SettingsModal } from './components/SettingsModal';
+import { SharingView } from './components/SharingView';
 import { ShoppingListView } from './components/ShoppingListView';
 import { SignInScreen } from './components/SignInScreen';
 import { AppProvider, useApp } from './contexts/AppContext';
+import { useEmulators } from './lib/firebase';
 import type { GiftIdea } from './types/domain';
+import { extractProductLink } from './types/planning';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'home', label: 'Home', icon: Home },
@@ -27,19 +32,33 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ 
   { id: 'ideas', label: 'Ideas', icon: Lightbulb },
   { id: 'shopping', label: 'Shopping', icon: ShoppingCart },
   { id: 'events', label: 'Events', icon: Calendar },
+  { id: 'sharing', label: 'Sharing', icon: Share2 },
 ];
 
-const AppShell: React.FC = () => {
+type CaptureProps = { pendingCapture: string; consumeCapture: () => void };
+const AppShell: React.FC<CaptureProps> = ({ pendingCapture, consumeCapture }) => {
   const { firebaseUser, profile, authReady, dataLoading, dataError } = useApp();
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [settingsOpen, setSettingsOpen] = useState(false);
 
+  const [captureUrl, setCaptureUrl] = useState('');
   const [giftModalOpen, setGiftModalOpen] = useState(false);
   const [editingGift, setEditingGift] = useState<GiftIdea | null>(null);
   const [giftDefaultPerson, setGiftDefaultPerson] = useState<string | null>(null);
   const [giftDefaultInbox, setGiftDefaultInbox] = useState(false);
   const [giftDefaultCollection, setGiftDefaultCollection] = useState<string | null>(null);
   const [ideasCollectionFilter, setIdeasCollectionFilter] = useState('all');
+
+  useEffect(() => {
+    if (!firebaseUser || !authReady || dataLoading || dataError || !pendingCapture) return;
+    setCaptureUrl(pendingCapture);
+    setEditingGift(null);
+    setGiftDefaultPerson(null);
+    setGiftDefaultCollection(null);
+    setGiftDefaultInbox(true);
+    setGiftModalOpen(true);
+    consumeCapture();
+  }, [firebaseUser, authReady, dataLoading, dataError, pendingCapture, consumeCapture]);
 
   if (!authReady) {
     return (
@@ -63,6 +82,7 @@ const AppShell: React.FC = () => {
     inbox?: boolean;
     collectionId?: string | null;
   }) => {
+    setCaptureUrl('');
     setEditingGift(null);
     setGiftDefaultPerson(opts?.personId ?? null);
     setGiftDefaultInbox(Boolean(opts?.inbox));
@@ -71,6 +91,7 @@ const AppShell: React.FC = () => {
   };
 
   const openEditGift = (gift: GiftIdea) => {
+    setCaptureUrl('');
     setEditingGift(gift);
     setGiftDefaultPerson(null);
     setGiftDefaultInbox(gift.isInbox);
@@ -82,7 +103,7 @@ const AppShell: React.FC = () => {
     <div className="min-h-screen flex flex-col bg-[var(--uw-bg)] text-[var(--uw-text)] pb-20 md:pb-10">
       {/* Desktop Top Bar Contract (1-line wordmark — 5 nav links — 1 primary CTA) */}
       <header className="sticky top-0 z-30 bg-[var(--uw-header)] text-[var(--uw-header-fg)] border-b border-black/10">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 md:h-16 flex items-center justify-between gap-8">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 md:h-16 flex items-center justify-between gap-4 xl:gap-8">
           <button
             type="button"
             onClick={() => setActiveTab('home')}
@@ -94,7 +115,7 @@ const AppShell: React.FC = () => {
 
           <nav
             aria-label="Primary navigation"
-            className="hidden md:flex items-center gap-6 text-sm font-semibold"
+            className="hidden md:flex items-center gap-3 lg:gap-6 text-sm font-semibold"
           >
             {NAV_ITEMS.map((item) => {
               const active = activeTab === item.id;
@@ -139,6 +160,8 @@ const AppShell: React.FC = () => {
             {' · '}
             Currency: <strong className="text-[var(--uw-text)]">{profile?.preferredCurrency || 'NZD'}</strong>
           </span>
+          <div className="flex items-center gap-1">
+          <NoticeCenter openSharing={() => setActiveTab('sharing')} />
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
@@ -147,6 +170,7 @@ const AppShell: React.FC = () => {
             <Settings className="w-3.5 h-3.5" />
             <span>Settings</span>
           </button>
+          </div>
         </div>
       </div>
 
@@ -190,6 +214,7 @@ const AppShell: React.FC = () => {
               />
             )}
             {activeTab === 'shopping' && <ShoppingListView />}
+            {activeTab === 'sharing' && <SharingView />}
             {activeTab === 'events' && (
               <CollectionsView
                 onOpenGiftsForCollection={(colId) => {
@@ -205,7 +230,7 @@ const AppShell: React.FC = () => {
       {/* Mobile Bottom Tab Bar (5 tabs, <= 64px height so combined sticky surfaces stay <= 15% viewport) */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--uw-surface)]/95 backdrop-blur-md border-t border-[var(--uw-border)] grid grid-cols-5 h-16"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--uw-surface)]/95 backdrop-blur-md border-t border-[var(--uw-border)] grid grid-cols-6 h-16"
       >
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
@@ -235,6 +260,7 @@ const AppShell: React.FC = () => {
         editingGift={editingGift}
         defaultPersonId={giftDefaultPerson}
         defaultInbox={giftDefaultInbox}
+        captureUrl={captureUrl}
         defaultCollectionId={giftDefaultCollection}
       />
 
@@ -243,16 +269,28 @@ const AppShell: React.FC = () => {
   );
 };
 
-function AccountShell() {
+function AccountShell(props: CaptureProps) {
   const { firebaseUser } = useApp();
-  return <AppShell key={firebaseUser?.uid ?? 'signed-out'} />;
+  return <AppShell key={firebaseUser?.uid ?? 'signed-out'} {...props} />;
 }
 
 export default function App() {
+  const [pendingCapture, setPendingCapture] = useState('');
+  useEffect(() => {
+    const incoming = new URL(window.location.href);
+    const params = ['captureUrl', 'captureText', 'captureTitle'];
+    if (!params.some((key) => incoming.searchParams.has(key))) return;
+    const url = incoming.searchParams.get('captureUrl') ||
+      incoming.searchParams.get('captureText')?.match(/https?:\/\/[^\s]+/)?.[0] || '';
+    setPendingCapture(extractProductLink(url)?.url ?? '');
+    params.forEach((key) => incoming.searchParams.delete(key));
+    window.history.replaceState(window.history.state, '', incoming);
+  }, []);
   return (
     <ErrorBoundary>
+      {useEmulators && <p className="bg-[var(--uw-primary)] p-2 text-center text-xs text-[var(--uw-primary-fg)]">Local Firebase emulator · synthetic accounts only</p>}
       <AppProvider>
-        <AccountShell />
+        <AccountShell pendingCapture={pendingCapture} consumeCapture={() => setPendingCapture('')} />
       </AppProvider>
     </ErrorBoundary>
   );

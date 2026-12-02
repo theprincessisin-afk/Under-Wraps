@@ -1,0 +1,201 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { chromium } from 'playwright-core';
+
+const origin = process.env.UNDER_WRAPS_TEST_ORIGIN || 'http://127.0.0.1:3017';
+assert.equal(new URL(origin).hostname, '127.0.0.1', 'Use an isolated loopback app');
+const configSource = await (await fetch(new URL('/src/lib/firebase.ts', origin))).text();
+assert.match(configSource, /"VITE_USE_FIREBASE_EMULATORS":\s*"true"/, 'Run Vite with VITE_USE_FIREBASE_EMULATORS=true');
+const authModule = configSource.match(/from\s*["']([^"']*firebase_auth\.js[^"']*)["']/)?.[1];
+assert.ok(authModule, 'Use a Vite development server with optimized Firebase modules');
+const endpoint = 'http://127.0.0.1:9099';
+const project = 'demo-under-wraps';
+const password = 'Synthetic-fixture-password-1';
+const suffix = randomUUID().slice(0, 8);
+
+async function authRequest(action, payload) {
+  const response = await fetch(`${endpoint}/identitytoolkit.googleapis.com/v1/accounts:${action}?key=demo-under-wraps-api-key`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+  });
+  const body = await response.json();
+  assert.ok(response.ok, `Auth emulator ${action}: ${body.error?.message ?? response.status}`);
+  return body;
+}
+
+async function syntheticAccount(role) {
+  const email = `${role}-${suffix}@example.invalid`;
+  const { idToken, localId: uid } = await authRequest('signUp', { email, password, returnSecureToken: true });
+  await authRequest('sendOobCode', { requestType: 'VERIFY_EMAIL', idToken });
+  const response = await fetch(`${endpoint}/emulator/v1/projects/${project}/oobCodes`);
+  assert.ok(response.ok);
+  const { oobCodes } = await response.json();
+  const code = oobCodes.find((entry) => entry.email === email);
+  assert.ok(code?.oobCode);
+  await authRequest('update', { oobCode: code.oobCode });
+  return { email, uid };
+}
+
+const [owner, collaborator, recipient] = await Promise.all(
+  ['owner', 'collaborator', 'recipient'].map(syntheticAccount),
+);
+const browser = await chromium.launch({
+  executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium',
+  args: ['--no-proxy-server'],
+  chromiumSandbox: process.env.CHROMIUM_DISABLE_SANDBOX !== 'true',
+  env: {
+    ...process.env,
+    XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME || '/tmp',
+    XDG_CACHE_HOME: process.env.XDG_CACHE_HOME || '/tmp',
+  },
+});
+
+async function pageFor(user, viewport = { width: 1100, height: 850 }) {
+  const context = await browser.newContext({ serviceWorkers: 'block', viewport });
+  await context.route('**/*', (route) => {
+    const target = new URL(route.request().url());
+    return target.hostname === '127.0.0.1' ? route.continue() : route.abort();
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(12000);
+  await page.goto(origin, { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Continue with Google' }).waitFor();
+  await signIn(page, user);
+  return page;
+}
+
+async function signIn(page, user) {
+  await page.evaluate(async ({ authModule, email, password }) => {
+    const [{ auth }, { signInWithEmailAndPassword }] = await Promise.all([
+      import('/src/lib/firebase.ts'), import(authModule),
+    ]);
+    await signInWithEmailAndPassword(auth, email, password);
+  }, { authModule, email: user.email, password });
+  await page.getByRole('button', { name: 'Sharing', exact: true }).waitFor();
+}
+
+async function sharing(page) {
+  await page.getByRole('button', { name: 'Sharing', exact: true }).click();
+  await page.getByRole('heading', { name: 'Sharing', exact: true }).waitFor();
+}
+async function selectCircle(page, name) {
+  await page.getByRole('button', { name, exact: true }).click();
+  await page.getByRole('heading', { name: 'Shared ideas', exact: true }).waitFor();
+}
+
+try {
+  const ownerPage = await pageFor(owner);
+  const memberPage = await pageFor(collaborator, { width: 390, height: 850 });
+  const recipientPage = await pageFor(recipient);
+  await Promise.all([sharing(ownerPage), sharing(memberPage), sharing(recipientPage)]);
+
+  const circleName = `Celebration ${suffix}`;
+  await ownerPage.getByLabel('Circle name').fill(circleName);
+  await ownerPage.getByLabel('Or registered recipient account ID').fill(recipient.uid);
+  await ownerPage.getByRole('button', { name: 'Create circle' }).click();
+  await ownerPage.getByRole('heading', { name: 'Shared ideas', exact: true }).waitFor();
+  await ownerPage.getByLabel('Invite their Google email').fill(collaborator.email);
+  await ownerPage.getByRole('button', { name: 'Invite to circle' }).click();
+  await ownerPage.getByText('Invitation created.', { exact: false }).waitFor();
+  await memberPage.getByRole('button', { name: 'Invitations', exact: true }).click();
+  await memberPage.getByRole('button', { name: 'Accept', exact: true }).click();
+  await memberPage.getByText('Invitation accepted.', { exact: true }).waitFor();
+
+  await ownerPage.getByRole('button', { name: 'Refresh', exact: true }).click();
+  const circleMembers = ownerPage.getByText('Circle members (2)', { exact: true });
+  await circleMembers.waitFor();
+  const gift = `Test shared idea ${suffix}`;
+  await ownerPage.getByLabel('Gift idea', { exact: true }).fill(gift);
+  await ownerPage.getByRole('button', { name: 'Share idea', exact: true }).click();
+  await ownerPage.getByRole('button', { name: gift, exact: true }).waitFor();
+
+  await memberPage.getByRole('button', { name: 'Circles', exact: true }).click();
+  await selectCircle(memberPage, circleName);
+  await memberPage.getByRole('button', { name: gift, exact: true }).click();
+  await memberPage.getByLabel('Comment', { exact: true }).fill('Synthetic private discussion');
+  await memberPage.getByRole('button', { name: 'Post comment', exact: true }).click();
+  await memberPage.getByText('Synthetic private discussion', { exact: true }).waitFor();
+  await memberPage.getByRole('button', { name: 'Start joint purchase', exact: true }).click();
+  await memberPage.getByText('Joint purchase opened.', { exact: true }).waitFor();
+  await memberPage.getByLabel(/Your private contribution/).fill('42');
+  await memberPage.getByRole('button', { name: 'Add to private shopping', exact: true }).click();
+  await memberPage.getByText('Added to your private shopping list.', { exact: true }).waitFor();
+  await memberPage.getByRole('button', { name: 'Shopping', exact: true }).click();
+  await memberPage.getByText(gift, { exact: true }).waitFor();
+  await memberPage.getByText('NZ$42.00', { exact: true }).first().waitFor();
+  assert.ok(await memberPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+
+  await ownerPage.getByRole('button', { name: gift, exact: true }).click();
+  await ownerPage.getByText('Synthetic private discussion', { exact: true }).waitFor();
+  await ownerPage.getByRole('button', { name: 'Remove comment', exact: true }).click();
+  await ownerPage.getByText('Comment removed.', { exact: true }).waitFor();
+  await ownerPage.getByText('Synthetic private discussion', { exact: true }).waitFor({ state: 'detached' });
+  const code = await ownerPage.locator('code').first().innerText();
+  await recipientPage.getByLabel('Circle code').fill(code);
+  await recipientPage.getByRole('button', { name: 'Request access', exact: true }).click();
+  await recipientPage.getByRole('alert').waitFor();
+  await recipientPage.getByText('No circles yet.', { exact: true }).waitFor();
+  console.log('PASS circle creation, invitation, gift discussion, moderation, recipient exclusion, private joint contribution and mobile layout');
+
+  await ownerPage.getByRole('button', { name: 'Wishlists', exact: true }).click();
+  const wish = `Synthetic wishlist item ${suffix}`;
+  await ownerPage.getByLabel('Wishlist idea', { exact: true }).fill(wish);
+  await ownerPage.getByRole('button', { name: 'Add to wishlist', exact: true }).click();
+  await ownerPage.getByText(wish, { exact: true }).waitFor();
+  await ownerPage.getByLabel('Viewer account ID').fill(collaborator.uid);
+  await ownerPage.getByRole('button', { name: 'Share item', exact: true }).click();
+  await ownerPage.getByText('Item shared with that account.', { exact: true }).waitFor();
+  await sharing(memberPage);
+  await memberPage.getByRole('button', { name: 'Wishlists', exact: true }).click();
+  await memberPage.getByLabel('Wishlist owner’s account ID').fill(owner.uid);
+  await memberPage.getByRole('button', { name: 'Open wishlist', exact: true }).click();
+  await memberPage.getByText(wish, { exact: true }).waitFor();
+  await ownerPage.getByRole('button', { name: 'Revoke access', exact: true }).click();
+  await ownerPage.getByText('Shared copy removed.', { exact: true }).waitFor();
+  await memberPage.getByLabel('Wishlist owner’s account ID').fill(owner.uid);
+  await memberPage.getByRole('button', { name: 'Open wishlist', exact: true }).click();
+  await memberPage.getByText('There are no items shared with you.', { exact: true }).waitFor();
+  console.log('PASS wishlist create, share, view and revoke');
+
+  await ownerPage.getByRole('button', { name: 'Events', exact: true }).click();
+  await ownerPage.getByRole('button', { name: 'New event', exact: true }).click();
+  const eventName = `Synthetic annual event ${suffix}`;
+  await ownerPage.locator('#col-name').fill(eventName);
+  await ownerPage.locator('#col-date').fill('2026-12-25');
+  await ownerPage.locator('form').filter({ has: ownerPage.locator('#col-name') }).locator('button[type=submit]').click();
+  await ownerPage.getByRole('heading', { name: eventName, exact: true }).waitFor();
+  await ownerPage.getByRole('button', { name: 'Reuse list', exact: true }).click();
+  assert.ok(await ownerPage.locator('#col-date').inputValue());
+  await ownerPage.locator('form').filter({ has: ownerPage.locator('#col-name') }).locator('button[type=submit]').click();
+  await ownerPage.getByRole('heading', { name: eventName + ' (Next)', exact: true }).waitFor();
+  await ownerPage.getByRole('button', { name: 'Shopping', exact: true }).click();
+  await ownerPage.getByText('Budgets', { exact: true }).click();
+  await ownerPage.getByLabel('Budget name', { exact: true }).fill('Synthetic event budget');
+  await ownerPage.getByLabel('Limit', { exact: true }).fill('120');
+  await ownerPage.locator('select[name=collection]').selectOption({ label: eventName });
+  await ownerPage.getByRole('button', { name: 'Add budget', exact: true }).click();
+  await ownerPage.getByRole('heading', { name: /Synthetic event budget/ }).waitFor();
+
+  const capture = new URL(origin);
+  capture.searchParams.set('captureUrl', 'https://merchant.example.invalid/products/test-ceramic-mug');
+  await ownerPage.goto(capture.href, { waitUntil: 'domcontentloaded' });
+  await ownerPage.locator('#gift-name').waitFor();
+  assert.equal(await ownerPage.locator('#gift-name').inputValue(), 'Test ceramic mug');
+  assert.equal(await ownerPage.locator('#gift-retailer').inputValue(), 'merchant.example.invalid');
+  assert.equal(new URL(ownerPage.url()).searchParams.has('captureUrl'), false);
+  await ownerPage.getByRole('button', { name: 'Save gift idea', exact: true }).click();
+  await ownerPage.locator('#gift-name').waitFor({ state: 'detached' });
+  await ownerPage.getByRole('button', { name: 'Ideas', exact: true }).click();
+  await ownerPage.getByText('Test ceramic mug', { exact: true }).waitFor();
+  console.log('PASS annual event reuse, event budget and incoming product-link capture');
+
+  await ownerPage.getByRole('button', { name: 'Settings', exact: true }).click();
+  await ownerPage.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await ownerPage.getByRole('button', { name: 'Continue with Google', exact: true }).waitFor();
+  await signIn(ownerPage, recipient);
+  await sharing(ownerPage);
+  await ownerPage.getByText('No circles yet.', { exact: true }).waitFor();
+  assert.equal(await ownerPage.getByText(circleName, { exact: true }).count(), 0);
+  console.log('PASS account switch clears the previous account’s circles');
+} finally {
+  await browser.close();
+}

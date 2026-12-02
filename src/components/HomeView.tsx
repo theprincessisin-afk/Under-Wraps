@@ -11,9 +11,10 @@ import {
 import { useApp } from '../contexts/AppContext';
 import { seedSampleFamilyData } from '../services/firestoreService';
 import { computeShoppingItemTotal, formatMoney } from '../types/domain';
+import { nextAnnualDate } from '../types/planning';
 import { PersonAvatar, WrappedGiftsIllustration } from './BrandVisuals';
 
-export type NavTab = 'home' | 'people' | 'ideas' | 'shopping' | 'events';
+export type NavTab = 'home' | 'people' | 'ideas' | 'shopping' | 'events' | 'sharing';
 
 interface HomeViewProps {
   onNavigate: (tab: NavTab) => void;
@@ -21,17 +22,12 @@ interface HomeViewProps {
 }
 
 function daysUntilMonthDay(dateStr?: string | null): number | null {
-  if (!dateStr) return null;
-  const parts = dateStr.split('-').map(Number);
-  if (parts.length !== 3 || parts.some(Number.isNaN)) return null;
-  const [, month, day] = parts;
   const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  let target = new Date(now.getFullYear(), month - 1, day);
-  if (target < today) {
-    target = new Date(now.getFullYear() + 1, month - 1, day);
-  }
-  return Math.round((target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+  const next = dateStr ? nextAnnualDate(dateStr, now) : null;
+  if (!next) return null;
+  const [year, month, day] = next.split('-').map(Number);
+  return Math.round((new Date(year, month - 1, day).getTime()
+    - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / 86_400_000);
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onAddGift }) => {
@@ -65,7 +61,9 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onAddGift }) => 
 
     for (const col of activeCollections) {
       if (col.eventDate) {
-        const parts = col.eventDate.split('-').map(Number);
+        const next = col.isRecurring ? nextAnnualDate(col.eventDate, new Date()) : col.eventDate;
+        if (!next) continue;
+        const parts = next.split('-').map(Number);
         if (parts.length === 3) {
           const d = new Date(parts[0], parts[1] - 1, parts[2]);
           const now = new Date();
@@ -75,7 +73,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onAddGift }) => 
             events.push({
               id: `col-${col.id}`,
               title: col.name,
-              subtitle: `${col.eventDate} · ${col.personIds.length} people`,
+              subtitle: `${next} · ${col.personIds.length} people`,
               days: diff,
               kind: 'event',
             });
@@ -85,7 +83,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onAddGift }) => 
     }
 
     for (const p of activePeople) {
-      const days = daysUntilMonthDay(p.birthday);
+      const days = profile?.notificationSettings?.birthdays === false ? null : daysUntilMonthDay(p.birthday);
       if (days !== null && days <= 120) {
         events.push({
           id: `bday-${p.id}`,
@@ -99,7 +97,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onAddGift }) => 
     }
 
     return events.sort((a, b) => a.days - b.days).slice(0, 5);
-  }, [activeCollections, activePeople]);
+  }, [activeCollections, activePeople, profile?.notificationSettings?.birthdays]);
 
   const isEmptyAccount = activePeople.length === 0 && activeGifts.length === 0 && shoppingItems.length === 0;
 

@@ -18,6 +18,7 @@ import {
   type AppTheme,
   type CollectionType,
   type EventCollection,
+  type GiftIdea,
   type NotificationSettings,
   type PersonProfile,
   type PersonProfileType,
@@ -238,6 +239,36 @@ export async function createCollection(uid: string, input: CollectionInput): Pro
   }
 }
 
+export async function reuseEventWithIdeas(uid: string, input: CollectionInput, sources: GiftIdea[]): Promise<string> {
+  requireCurrentAccount(uid);
+  const eventId = makeId('col');
+  const batch = writeBatch(db);
+  const time = serverTimestamp();
+  batch.set(doc(db, 'users', uid, 'collections', eventId), {
+    id: eventId, ownerId: uid, name: input.name.trim().slice(0, FIELD_LIMITS.DISPLAY_NAME_MAX),
+    type: input.type, eventDate: clampStr(input.eventDate, 10), isRecurring: input.isRecurring,
+    personIds: input.personIds.slice(0, FIELD_LIMITS.COLLECTION_PEOPLE_MAX), archived: false,
+    notes: clampStr(input.notes, 1000), createdAt: time, updatedAt: time,
+  });
+  const eligible = sources.filter((gift) => gift.ownerId === uid && !gift.isInbox && !gift.archived && gift.status !== 'purchased');
+  if (eligible.length > 400) throw new Error('Choose an event with at most 400 open ideas to carry forward.');
+  for (const source of eligible) {
+    const giftId = makeId('gift');
+    batch.set(doc(db, 'users', uid, 'gifts', giftId), {
+      id: giftId, ownerId: uid, createdByUid: uid, name: source.name,
+      description: source.description ?? null, photoUrl: source.photoUrl ?? null, url: source.url ?? null,
+      isInbox: false, recipientIds: source.recipientIds, recipientUserIds: [], collectionIds: [eventId],
+      categories: source.categories, suggestedPrice: source.suggestedPrice ?? null, currency: source.currency,
+      retailer: source.retailer ?? null, branch: source.branch ?? null, notes: source.notes ?? null,
+      quantity: source.isSharedGift ? 1 : source.quantity, isSharedGift: source.isSharedGift,
+      status: 'idea', visibility: 'private', isWishlistItem: false, archived: false,
+      carriedForwardFromId: source.id, createdAt: time, updatedAt: time,
+    });
+  }
+  await batch.commit();
+  return eventId;
+}
+
 export async function updateCollection(
   uid: string,
   collectionId: string,
@@ -455,10 +486,10 @@ export interface ShoppingItemInput {
   url?: string | null;
   notes?: string | null;
   isJointPurchase?: boolean;
+  recipientAllocations?: Record<string, number>;
 }
 
-export async function createShoppingItem(uid: string, input: ShoppingItemInput): Promise<string> {
-  const shopId = makeId('shop');
+export async function createShoppingItem(uid: string, input: ShoppingItemInput, shopId = makeId('shop')): Promise<string> {
   requireCurrentAccount(uid);
   const path = `users/${uid}/shoppingItems/${shopId}`;
   try {
@@ -486,6 +517,7 @@ export async function createShoppingItem(uid: string, input: ShoppingItemInput):
       purchased: false,
       wrapped: false,
       isJointPurchase: Boolean(input.isJointPurchase),
+      recipientAllocations: input.recipientAllocations ?? {},
       sourceWishlistRemoved: false,
       allocations: [],
       archived: false,
@@ -535,6 +567,7 @@ export async function updateShoppingItemOverrides(
     if (updates.branch !== undefined) payload.branch = clampStr(updates.branch, FIELD_LIMITS.BRANCH_MAX);
     if (updates.url !== undefined) payload.url = clampStr(updates.url, FIELD_LIMITS.URL_MAX);
     if (updates.notes !== undefined) payload.notes = clampStr(updates.notes, FIELD_LIMITS.DESCRIPTION_MAX);
+    if (updates.recipientAllocations !== undefined) payload.recipientAllocations = updates.recipientAllocations;
     if (updates.isJointPurchase !== undefined) payload.isJointPurchase = updates.isJointPurchase;
 
     await updateDoc(doc(db, 'users', uid, 'shoppingItems', itemId), payload);
