@@ -1,11 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Calendar,
   Home,
   Lightbulb,
   Plus,
   Settings,
+  Search,
   ShoppingCart,
+  Share2,
   Users,
 } from 'lucide-react';
 import { GiftMarkIcon } from './components/BrandVisuals';
@@ -14,12 +16,17 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { GiftFormModal } from './components/GiftFormModal';
 import { GiftsAndInboxView } from './components/GiftsAndInboxView';
 import { HomeView, type NavTab } from './components/HomeView';
+import { NoticeCenter } from './components/NoticeCenter';
 import { PeopleRadarView } from './components/PeopleRadarView';
+import { SearchPanel, type SearchHit } from './components/SearchPanel';
 import { SettingsModal } from './components/SettingsModal';
+import { SharingView } from './components/SharingView';
 import { ShoppingListView } from './components/ShoppingListView';
 import { SignInScreen } from './components/SignInScreen';
 import { AppProvider, useApp } from './contexts/AppContext';
-import type { GiftIdea } from './types/domain';
+import { useEmulators } from './lib/firebase';
+import { readSharingLink, type SharingEntry } from './types/sharingLinks';
+import { productUrl, type GiftIdea } from './types/domain';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'home', label: 'Home', icon: Home },
@@ -27,19 +34,48 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ 
   { id: 'ideas', label: 'Ideas', icon: Lightbulb },
   { id: 'shopping', label: 'Shopping', icon: ShoppingCart },
   { id: 'events', label: 'Events', icon: Calendar },
+  { id: 'sharing', label: 'Sharing', icon: Share2 },
 ];
 
-const AppShell: React.FC = () => {
-  const { firebaseUser, profile, authReady, dataLoading } = useApp();
+type CaptureProps = {
+  pendingCapture: string;
+  consumeCapture: () => void;
+  pendingSharing: SharingEntry | null;
+  consumeSharing: () => void;
+};
+const AppShell: React.FC<CaptureProps> = ({ pendingCapture, consumeCapture, pendingSharing, consumeSharing }) => {
+  const { firebaseUser, profile, authReady, dataLoading, dataError, gifts } = useApp();
   const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [sharingEntry, setSharingEntry] = useState<SharingEntry | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchHit, setSearchHit] = useState<SearchHit | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
+  const [captureUrl, setCaptureUrl] = useState('');
   const [giftModalOpen, setGiftModalOpen] = useState(false);
   const [editingGift, setEditingGift] = useState<GiftIdea | null>(null);
   const [giftDefaultPerson, setGiftDefaultPerson] = useState<string | null>(null);
   const [giftDefaultInbox, setGiftDefaultInbox] = useState(false);
   const [giftDefaultCollection, setGiftDefaultCollection] = useState<string | null>(null);
   const [ideasCollectionFilter, setIdeasCollectionFilter] = useState('all');
+
+  useEffect(() => {
+    if (!firebaseUser || !authReady || dataLoading || dataError || !pendingCapture) return;
+    setCaptureUrl(pendingCapture);
+    setEditingGift(null);
+    setGiftDefaultPerson(null);
+    setGiftDefaultCollection(null);
+    setGiftDefaultInbox(true);
+    setGiftModalOpen(true);
+    consumeCapture();
+  }, [firebaseUser, authReady, dataLoading, dataError, pendingCapture, consumeCapture]);
+
+  useEffect(() => {
+    if (!firebaseUser || !authReady || dataLoading || dataError || !pendingSharing) return;
+    setSharingEntry(pendingSharing);
+    setActiveTab('sharing');
+    consumeSharing();
+  }, [firebaseUser, authReady, dataLoading, dataError, pendingSharing, consumeSharing]);
 
   if (!authReady) {
     return (
@@ -62,15 +98,18 @@ const AppShell: React.FC = () => {
     personId?: string | null;
     inbox?: boolean;
     collectionId?: string | null;
+    url?: string;
   }) => {
+    setCaptureUrl(opts?.url ?? '');
     setEditingGift(null);
     setGiftDefaultPerson(opts?.personId ?? null);
-    setGiftDefaultInbox(Boolean(opts?.inbox));
+    setGiftDefaultInbox(opts?.inbox ?? (!opts?.personId && !opts?.collectionId));
     setGiftDefaultCollection(opts?.collectionId ?? null);
     setGiftModalOpen(true);
   };
 
   const openEditGift = (gift: GiftIdea) => {
+    setCaptureUrl('');
     setEditingGift(gift);
     setGiftDefaultPerson(null);
     setGiftDefaultInbox(gift.isInbox);
@@ -78,11 +117,22 @@ const AppShell: React.FC = () => {
     setGiftModalOpen(true);
   };
 
+  const openSearchResult = (hit: SearchHit) => {
+    setSearchOpen(false);
+    setSearchHit(hit);
+    if (hit.kind === 'ideas') {
+      const gift = gifts.find((entry) => entry.id === hit.id);
+      if (gift) openEditGift(gift);
+      setIdeasCollectionFilter('all');
+    }
+    setActiveTab(hit.kind);
+  };
+
   return (
     <div className="min-h-screen flex flex-col bg-[var(--uw-bg)] text-[var(--uw-text)] pb-20 md:pb-10">
       {/* Desktop Top Bar Contract (1-line wordmark — 5 nav links — 1 primary CTA) */}
       <header className="sticky top-0 z-30 bg-[var(--uw-header)] text-[var(--uw-header-fg)] border-b border-black/10">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 md:h-16 flex items-center justify-between gap-8">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 md:h-16 flex items-center justify-between gap-4 xl:gap-8">
           <button
             type="button"
             onClick={() => setActiveTab('home')}
@@ -94,16 +144,18 @@ const AppShell: React.FC = () => {
 
           <nav
             aria-label="Primary navigation"
-            className="hidden md:flex items-center gap-6 text-sm font-semibold"
+            className="hidden md:flex items-center gap-3 lg:gap-6 text-sm font-semibold"
           >
             {NAV_ITEMS.map((item) => {
               const active = activeTab === item.id;
               return (
                 <button
                   key={item.id}
+                  aria-current={active ? 'page' : undefined}
                   type="button"
                   onClick={() => {
-                    if (item.id === 'ideas') setIdeasCollectionFilter('all');
+                    setSearchHit(null);
+                if (item.id === 'ideas') setIdeasCollectionFilter('all');
                     setActiveTab(item.id);
                   }}
                   className={`py-1 whitespace-nowrap shrink-0 transition-colors border-b-2 ${
@@ -118,7 +170,11 @@ const AppShell: React.FC = () => {
             })}
           </nav>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            <button type="button" aria-label="Search workspace" onClick={() => setSearchOpen(true)}
+              className="grid size-10 place-items-center rounded-xl text-[var(--uw-header-fg)] hover:bg-white/10">
+              <Search className="size-5" />
+            </button>
             <button
               type="button"
               onClick={() => openNewGift()}
@@ -139,6 +195,9 @@ const AppShell: React.FC = () => {
             {' · '}
             Currency: <strong className="text-[var(--uw-text)]">{profile?.preferredCurrency || 'NZD'}</strong>
           </span>
+          <div className="flex items-center gap-1">
+          <NoticeCenter openSharing={(target) => { setSharingEntry(target); setActiveTab('sharing'); }}
+            openPeople={() => { setSearchHit(null); setActiveTab('people'); }} />
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
@@ -147,12 +206,17 @@ const AppShell: React.FC = () => {
             <Settings className="w-3.5 h-3.5" />
             <span>Settings</span>
           </button>
+          </div>
         </div>
       </div>
 
       {/* Main Workspace */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
-        {dataLoading ? (
+        {dataError ? (
+          <p role="alert" className="rounded-2xl border border-[var(--uw-border)] bg-[var(--uw-surface)] p-4">
+            {dataError}
+          </p>
+        ) : dataLoading ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {[1, 2, 3, 4].map((n) => (
               <div
@@ -169,11 +233,12 @@ const AppShell: React.FC = () => {
                   if (tab === 'ideas') setIdeasCollectionFilter('all');
                   setActiveTab(tab);
                 }}
-                onAddGift={() => openNewGift()}
+                onAddGift={(url) => openNewGift({ url })}
               />
             )}
             {activeTab === 'people' && (
-              <PeopleRadarView
+              <PeopleRadarView key={searchHit?.kind === 'people' ? searchHit.id : 'all'}
+                initialPersonId={searchHit?.kind === 'people' ? searchHit.id : null}
                 onAddGiftForPerson={(personId) => openNewGift({ personId })}
               />
             )}
@@ -185,9 +250,11 @@ const AppShell: React.FC = () => {
                 onGoToShopping={() => setActiveTab('shopping')}
               />
             )}
-            {activeTab === 'shopping' && <ShoppingListView />}
+            {activeTab === 'shopping' && <ShoppingListView key={searchHit?.kind === 'shopping' ? searchHit.id : 'all'}
+              initialItemId={searchHit?.kind === 'shopping' ? searchHit.id : null} />}
+            {activeTab === 'sharing' && <SharingView entry={sharingEntry} clearEntry={() => setSharingEntry(null)} />}
             {activeTab === 'events' && (
-              <CollectionsView
+              <CollectionsView initialEventId={searchHit?.kind === 'events' ? searchHit.id : null}
                 onOpenGiftsForCollection={(colId) => {
                   setIdeasCollectionFilter(colId);
                   setActiveTab('ideas');
@@ -201,7 +268,7 @@ const AppShell: React.FC = () => {
       {/* Mobile Bottom Tab Bar (5 tabs, <= 64px height so combined sticky surfaces stay <= 15% viewport) */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--uw-surface)]/95 backdrop-blur-md border-t border-[var(--uw-border)] grid grid-cols-5 h-16"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--uw-surface)]/95 backdrop-blur-md border-t border-[var(--uw-border)] grid grid-cols-6 h-16"
       >
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
@@ -209,8 +276,10 @@ const AppShell: React.FC = () => {
           return (
             <button
               key={item.id}
+              aria-current={active ? 'page' : undefined}
               type="button"
               onClick={() => {
+                setSearchHit(null);
                 if (item.id === 'ideas') setIdeasCollectionFilter('all');
                 setActiveTab(item.id);
               }}
@@ -231,19 +300,41 @@ const AppShell: React.FC = () => {
         editingGift={editingGift}
         defaultPersonId={giftDefaultPerson}
         defaultInbox={giftDefaultInbox}
+        captureUrl={captureUrl}
         defaultCollectionId={giftDefaultCollection}
       />
 
+      {searchOpen && <SearchPanel onClose={() => setSearchOpen(false)} onOpen={openSearchResult} />}
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </div>
   );
 };
 
+function AccountShell(props: CaptureProps) {
+  const { firebaseUser } = useApp();
+  return <AppShell key={firebaseUser?.uid ?? 'signed-out'} {...props} />;
+}
+
 export default function App() {
+  const [pendingSharing, setPendingSharing] = useState<SharingEntry | null>(null);
+  const [pendingCapture, setPendingCapture] = useState('');
+  useEffect(() => {
+    const incoming = new URL(window.location.href);
+    const params = ['captureUrl', 'captureText', 'captureTitle', 'invite', 'request', 'wishlist'];
+    if (!params.some((key) => incoming.searchParams.has(key))) return;
+    setPendingSharing(readSharingLink(incoming));
+    const url = incoming.searchParams.get('captureUrl') ||
+      incoming.searchParams.get('captureText')?.match(/https?:\/\/[^\s]+/)?.[0] || '';
+    setPendingCapture(productUrl(url) ?? '');
+    params.forEach((key) => incoming.searchParams.delete(key));
+    window.history.replaceState(window.history.state, '', incoming);
+  }, []);
   return (
     <ErrorBoundary>
+      {useEmulators && <p className="bg-[var(--uw-primary)] p-2 text-center text-xs text-[var(--uw-primary-fg)]">Local Firebase emulator · synthetic accounts only</p>}
       <AppProvider>
-        <AppShell />
+        <AccountShell pendingCapture={pendingCapture} consumeCapture={() => setPendingCapture('')}
+          pendingSharing={pendingSharing} consumeSharing={() => setPendingSharing(null)} />
       </AppProvider>
     </ErrorBoundary>
   );

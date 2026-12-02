@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   Cake,
@@ -24,12 +24,15 @@ import {
 import {
   AVATAR_PALETTE,
   formatMoney,
+  computeShoppingItemTotal,
   type PersonProfile,
   type PersonProfileType,
 } from '../types/domain';
+import { nextAnnualDate } from '../types/planning';
 import { PersonAvatar } from './BrandVisuals';
 
 interface PeopleRadarViewProps {
+  initialPersonId?: string | null;
   onAddGiftForPerson: (personId: string) => void;
 }
 
@@ -41,23 +44,20 @@ const PROFILE_TYPE_LABELS: Record<PersonProfileType, string> = {
 
 function getDaysUntilBirthday(birthday?: string | null): number | null {
   if (!birthday) return null;
-  const parts = birthday.split('-').map(Number);
-  if (parts.length !== 3 || parts.some(Number.isNaN)) return null;
-  const [, month, day] = parts;
   const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  let next = new Date(now.getFullYear(), month - 1, day);
-  if (next < today) {
-    next = new Date(now.getFullYear() + 1, month - 1, day);
-  }
-  return Math.round((next.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+  const next = nextAnnualDate(birthday, now);
+  if (!next) return null;
+  const [year, month, day] = next.split('-').map(Number);
+  return Math.round((new Date(year, month - 1, day).getTime()
+    - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / 86_400_000);
+
 }
 
-export const PeopleRadarView: React.FC<PeopleRadarViewProps> = ({ onAddGiftForPerson }) => {
-  const { firebaseUser, people, gifts, shoppingItems } = useApp();
+export const PeopleRadarView: React.FC<PeopleRadarViewProps> = ({ onAddGiftForPerson, initialPersonId = null }) => {
+  const { firebaseUser, people, gifts, shoppingItems, collections } = useApp();
   const [filterTab, setFilterTab] = useState<'radar' | 'all' | 'archived'>('radar');
   const [searchTerm, setSearchTerm] = useState('');
-  const [selectedPersonId, setSelectedPersonId] = useState<string | null>(null);
+  const [selectedPersonId, setSelectedPersonId] = useState<string | null>(initialPersonId);
   const [formOpen, setFormOpen] = useState(false);
   const [editingPerson, setEditingPerson] = useState<PersonProfile | null>(null);
 
@@ -74,6 +74,7 @@ export const PeopleRadarView: React.FC<PeopleRadarViewProps> = ({ onAddGiftForPe
   const [preferences, setPreferences] = useState('');
   const [existingPossessions, setExistingPossessions] = useState('');
   const [privateNotes, setPrivateNotes] = useState('');
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const openCreate = () => {
@@ -90,6 +91,7 @@ export const PeopleRadarView: React.FC<PeopleRadarViewProps> = ({ onAddGiftForPe
     setPreferences('');
     setExistingPossessions('');
     setPrivateNotes('');
+    setSaveError(null);
     setFormOpen(true);
   };
 
@@ -107,12 +109,14 @@ export const PeopleRadarView: React.FC<PeopleRadarViewProps> = ({ onAddGiftForPe
     setPreferences(p.referenceInfo?.preferences || '');
     setExistingPossessions(p.referenceInfo?.existingPossessions || '');
     setPrivateNotes(p.privateNotes || '');
+    setSaveError(null);
     setFormOpen(true);
   };
 
   const handleSavePerson = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!firebaseUser || !name.trim()) return;
+    setSaveError(null);
     setSaving(true);
     try {
       const payload = {
@@ -139,6 +143,8 @@ export const PeopleRadarView: React.FC<PeopleRadarViewProps> = ({ onAddGiftForPe
         setSelectedPersonId(newId);
       }
       setFormOpen(false);
+    } catch {
+      setSaveError('Could not save this person. Check the values and try again.');
     } finally {
       setSaving(false);
     }
@@ -164,6 +170,12 @@ export const PeopleRadarView: React.FC<PeopleRadarViewProps> = ({ onAddGiftForPe
     [people, selectedPersonId]
   );
 
+  useEffect(() => {
+    if (selectedPersonId && window.matchMedia('(max-width: 1023px)').matches) {
+      document.getElementById('person-detail')?.scrollIntoView({ block: 'start' });
+    }
+  }, [selectedPersonId]);
+
   const selectedPersonGifts = useMemo(() => {
     if (!selectedPerson) return [];
     return gifts.filter((g) => !g.archived && g.recipientIds.includes(selectedPerson.id));
@@ -178,9 +190,9 @@ export const PeopleRadarView: React.FC<PeopleRadarViewProps> = ({ onAddGiftForPe
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-bold">People &amp; Personal Radar</h1>
+          <h1 className="text-2xl sm:text-3xl font-bold">People</h1>
           <p className="text-sm text-[var(--uw-text-muted)] mt-1">
-            Your permanent circle of registered friends, dependants, and placeholder profiles.
+            Keep recipient preferences, birthdays and purchase history together.
           </p>
         </div>
 
@@ -306,7 +318,7 @@ export const PeopleRadarView: React.FC<PeopleRadarViewProps> = ({ onAddGiftForPe
           </div>
 
           {/* Selected Person Detail Panel */}
-          <div className="lg:col-span-7">
+          <div id="person-detail" className="scroll-mt-20 lg:col-span-7">
             {selectedPerson ? (
               <div className="rounded-3xl bg-[var(--uw-surface)] border border-[var(--uw-border)] p-6 space-y-6">
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
@@ -442,6 +454,26 @@ export const PeopleRadarView: React.FC<PeopleRadarViewProps> = ({ onAddGiftForPe
                   )}
                 </div>
 
+                <div className="border-t border-[var(--uw-border)] pt-4 space-y-2">
+                  <h3 className="text-sm font-bold">Purchase history</h3>
+                  {!shoppingItems.some((item) => item.purchased && item.recipientIds.includes(selectedPerson.id)) &&
+                    <p className="text-sm text-[var(--uw-text-muted)]">No purchases recorded for this person yet.</p>}
+                  <ul className="divide-y divide-[var(--uw-border)]">
+                    {shoppingItems.filter((item) => item.purchased && item.recipientIds.includes(selectedPerson.id))
+                      .sort((a, b) => (b.purchasedAt?.toMillis() ?? 0) - (a.purchasedAt?.toMillis() ?? 0)).map((item) => {
+                        const amount = item.recipientIds.length > 1 ? item.recipientAllocations?.[selectedPerson.id] : computeShoppingItemTotal(item);
+                        const occasions = collections.filter((occasion) => item.collectionIds.includes(occasion.id)).map((occasion) => occasion.name);
+                        return <li key={item.id} className="flex flex-wrap justify-between gap-2 py-2 text-sm">
+                          <div><span className="block font-semibold break-words">{item.name}</span>
+                            <span className="text-xs text-[var(--uw-text-muted)]">
+                              {[item.purchasedAt?.toDate().toLocaleDateString(), ...occasions].filter(Boolean).join(' · ') || 'Purchase date unknown'}
+                            </span></div>
+                          <span>{amount == null ? (item.recipientIds.length > 1 ? 'Share not allocated' : 'Price unknown') : formatMoney(amount, item.currency)}</span>
+                        </li>;
+                      })}
+                  </ul>
+                </div>
+
                 {/* Actions Footer */}
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-[var(--uw-border)] text-xs">
                   <div className="flex items-center gap-2">
@@ -475,7 +507,7 @@ export const PeopleRadarView: React.FC<PeopleRadarViewProps> = ({ onAddGiftForPe
                     </button>
                   </div>
 
-                  <button
+                  {!selectedPerson.linkedUserId && <button
                     type="button"
                     onClick={() => {
                       if (!firebaseUser) return;
@@ -486,7 +518,7 @@ export const PeopleRadarView: React.FC<PeopleRadarViewProps> = ({ onAddGiftForPe
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>Delete profile</span>
-                  </button>
+                  </button>}
                 </div>
               </div>
             ) : (
@@ -521,6 +553,7 @@ export const PeopleRadarView: React.FC<PeopleRadarViewProps> = ({ onAddGiftForPe
             </div>
 
             <form onSubmit={(e) => void handleSavePerson(e)} className="p-6 space-y-4">
+              {saveError && <p role="alert" className="text-sm text-[var(--uw-primary)]">{saveError}</p>}
               <div>
                 <label className="block text-sm font-semibold mb-1.5" htmlFor="person-name">
                   Name *

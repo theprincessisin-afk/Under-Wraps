@@ -10,6 +10,7 @@ import {
   ShoppingBag,
   Trash2,
 } from 'lucide-react';
+import { matchesSearch } from '../types/search';
 import { useApp } from '../contexts/AppContext';
 import {
   claimGiftToShoppingList,
@@ -48,6 +49,7 @@ export const GiftsAndInboxView: React.FC<GiftsAndInboxViewProps> = ({
   const [duplicateClaimGift, setDuplicateClaimGift] = useState<GiftIdea | null>(null);
   const [assigningGift, setAssigningGift] = useState<GiftIdea | null>(null);
   const [assignRecipients, setAssignRecipients] = useState<string[]>([]);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const personMap = useMemo(() => new Map(people.map((p) => [p.id, p])), [people]);
@@ -64,7 +66,8 @@ export const GiftsAndInboxView: React.FC<GiftsAndInboxViewProps> = ({
   }, [gifts]);
 
   const filteredGifts = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const personNames = new Map(people.map((person) => [person.id, person.name]));
+    const occasionNames = new Map(collections.map((event) => [event.id, event.name]));
     const list = gifts.filter((g) => {
       if (g.archived) return false;
       if (scopeTab === 'boards' && g.isInbox) return false;
@@ -73,22 +76,30 @@ export const GiftsAndInboxView: React.FC<GiftsAndInboxViewProps> = ({
       if (collectionFilter !== 'all' && !g.collectionIds.includes(collectionFilter)) return false;
       if (categoryFilter !== 'all' && !g.categories.includes(categoryFilter)) return false;
       if (statusFilter !== 'all' && g.status !== statusFilter) return false;
-      if (!q) return true;
-      return (
-        g.name.toLowerCase().includes(q) ||
-        (g.retailer || '').toLowerCase().includes(q) ||
-        (g.description || '').toLowerCase().includes(q)
-      );
+      return matchesSearch(searchTerm, g.name, g.retailer, g.description, g.notes, g.productCategory,
+        g.availability, ...g.categories, ...g.recipientIds.map((id) => personNames.get(id)),
+        ...g.collectionIds.map((id) => occasionNames.get(id)));
     });
 
     if (sortBy === 'name') {
       return [...list].sort((a, b) => a.name.localeCompare(b.name));
     }
     if (sortBy === 'price') {
-      return [...list].sort((a, b) => (a.suggestedPrice ?? 0) - (b.suggestedPrice ?? 0));
+      return [...list].sort((a, b) => Number(a.suggestedPrice == null) - Number(b.suggestedPrice == null)
+        || a.currency.localeCompare(b.currency)
+        || (a.suggestedPrice ?? 0) - (b.suggestedPrice ?? 0));
     }
     return list;
-  }, [gifts, scopeTab, personFilter, collectionFilter, categoryFilter, statusFilter, searchTerm, sortBy]);
+  }, [gifts, people, collections, scopeTab, personFilter, collectionFilter, categoryFilter, statusFilter, searchTerm, sortBy]);
+
+  const handleGiftAction = async (operation: () => Promise<void>) => {
+    setActionError(null);
+    try {
+      await operation();
+    } catch {
+      setActionError('Could not update the gift. Refresh the list and try again.');
+    }
+  };
 
   const handleClaimClick = async (gift: GiftIdea) => {
     if (!firebaseUser) return;
@@ -101,14 +112,14 @@ export const GiftsAndInboxView: React.FC<GiftsAndInboxViewProps> = ({
       setDuplicateClaimGift(gift);
       return;
     }
-    await claimGiftToShoppingList(firebaseUser.uid, gift);
+    await claimGiftToShoppingList(firebaseUser.uid, gift.id);
     setToast(`Added "${gift.name}" to your personal shopping list.`);
     setTimeout(() => setToast(null), 3500);
   };
 
   const confirmDuplicateClaim = async () => {
     if (!firebaseUser || !duplicateClaimGift) return;
-    await claimGiftToShoppingList(firebaseUser.uid, duplicateClaimGift);
+    await claimGiftToShoppingList(firebaseUser.uid, duplicateClaimGift.id, true);
     setToast(`Added another shopping entry for "${duplicateClaimGift.name}".`);
     setDuplicateClaimGift(null);
     setTimeout(() => setToast(null), 3500);
@@ -149,7 +160,7 @@ export const GiftsAndInboxView: React.FC<GiftsAndInboxViewProps> = ({
             type="button"
             onClick={() =>
               onOpenNewGift({
-                inbox: scopeTab === 'inbox',
+                inbox: scopeTab === 'all' ? undefined : scopeTab === 'inbox',
                 collectionId: collectionFilter !== 'all' ? collectionFilter : null,
               })
             }
@@ -161,6 +172,7 @@ export const GiftsAndInboxView: React.FC<GiftsAndInboxViewProps> = ({
         </div>
       </div>
 
+      {actionError && <p role="alert" className="text-sm text-[var(--uw-primary)]">{actionError}</p>}
       {toast && (
         <div className="rounded-2xl bg-[var(--uw-sage-soft)] border border-[var(--uw-sage)]/30 px-4 py-3 text-sm flex items-center justify-between gap-3">
           <span className="font-medium">{toast}</span>
@@ -290,7 +302,7 @@ export const GiftsAndInboxView: React.FC<GiftsAndInboxViewProps> = ({
           </p>
           <button
             type="button"
-            onClick={() => onOpenNewGift({ inbox: scopeTab === 'inbox' })}
+            onClick={() => onOpenNewGift({ inbox: scopeTab === 'all' ? undefined : scopeTab === 'inbox' })}
             className="inline-flex items-center gap-2 rounded-xl bg-[var(--uw-primary)] text-[var(--uw-primary-fg)] px-5 py-2.5 text-sm font-semibold min-h-[44px]"
           >
             <Plus className="w-4 h-4" />
@@ -396,6 +408,12 @@ export const GiftsAndInboxView: React.FC<GiftsAndInboxViewProps> = ({
                   </div>
                 </div>
 
+                {(gift.productCategory || gift.availability) && (
+                  <p className="text-xs text-[var(--uw-text-muted)] break-words">
+                    {[gift.productCategory, gift.availability].filter(Boolean).join(' · ')}
+                  </p>
+                )}
+
                 {gift.description && (
                   <p className="text-xs text-[var(--uw-text-muted)] line-clamp-2 leading-relaxed">
                     {gift.description}
@@ -416,7 +434,7 @@ export const GiftsAndInboxView: React.FC<GiftsAndInboxViewProps> = ({
                     {gift.isInbox ? (
                       <button
                         type="button"
-                        onClick={() => void handleClaimClick(gift)}
+                        onClick={() => void handleGiftAction(() => handleClaimClick(gift))}
                         className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--uw-primary)] text-[var(--uw-primary-fg)] px-3 py-2 text-xs font-semibold min-h-[38px]"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
@@ -425,7 +443,7 @@ export const GiftsAndInboxView: React.FC<GiftsAndInboxViewProps> = ({
                     ) : (
                       <button
                         type="button"
-                        onClick={() => void handleClaimClick(gift)}
+                        onClick={() => void handleGiftAction(() => handleClaimClick(gift))}
                         className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold min-h-[38px] ${
                           gift.status === 'idea'
                             ? 'bg-[var(--uw-primary)] text-[var(--uw-primary-fg)] hover:bg-[var(--uw-primary-hover)]'
@@ -448,7 +466,7 @@ export const GiftsAndInboxView: React.FC<GiftsAndInboxViewProps> = ({
 
                     <button
                       type="button"
-                      onClick={() => firebaseUser && void deleteGift(firebaseUser.uid, gift.id)}
+                      onClick={() => firebaseUser && void handleGiftAction(() => deleteGift(firebaseUser.uid, gift.id))}
                       aria-label={`Delete ${gift.name}`}
                       className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-[var(--uw-border)] text-[var(--uw-text-muted)] hover:text-red-700 hover:bg-red-50"
                     >
@@ -483,7 +501,7 @@ export const GiftsAndInboxView: React.FC<GiftsAndInboxViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => void confirmDuplicateClaim()}
+                onClick={() => void handleGiftAction(confirmDuplicateClaim)}
                 className="flex-1 rounded-xl bg-[var(--uw-primary)] text-[var(--uw-primary-fg)] py-2.5 text-sm font-semibold min-h-[44px]"
               >
                 Add to shopping list
@@ -497,7 +515,7 @@ export const GiftsAndInboxView: React.FC<GiftsAndInboxViewProps> = ({
       {assigningGift && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
           <form
-            onSubmit={(e) => void confirmAssignInbox(e)}
+            onSubmit={(e) => void handleGiftAction(() => confirmAssignInbox(e))}
             className="w-full max-w-md rounded-3xl bg-[var(--uw-surface)] border border-[var(--uw-border)] p-6 shadow-xl space-y-4"
           >
             <h2 className="text-lg font-bold">Assign &ldquo;{assigningGift.name}&rdquo;</h2>

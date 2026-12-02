@@ -12,6 +12,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { matchesSearch } from '../types/search';
+import { BudgetPanel } from './BudgetPanel';
 import { useApp } from '../contexts/AppContext';
 import {
   createShoppingItem,
@@ -24,12 +26,17 @@ import {
   computeShoppingItemTotal,
   CURRENCIES,
   formatMoney,
+  getManualEquivalent,
+  summarizeShoppingCosts,
   sanitizeExternalUrl,
   type ShoppingItem,
 } from '../types/domain';
 
-export const ShoppingListView: React.FC = () => {
+export const ShoppingListView: React.FC<{ initialItemId?: string | null }> = ({ initialItemId }) => {
   const { firebaseUser, profile, shoppingItems, gifts, people, collections } = useApp();
+  const [selectedItemId, setSelectedItemId] = useState(initialItemId);
+  const [search, setSearch] = useState('');
+  const [sort, setSort] = useState<'recent' | 'name' | 'price'>('recent');
   const [groupBy, setGroupBy] = useState<'all' | 'store' | 'recipient'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'to_buy' | 'purchased' | 'wrapped'>('all');
   const [collectionFilter, setCollectionFilter] = useState('all');
@@ -48,12 +55,14 @@ export const ShoppingListView: React.FC = () => {
   const [personalContribution, setPersonalContribution] = useState('');
   const [isJointPurchase, setIsJointPurchase] = useState(false);
   const [currency, setCurrency] = useState(profile?.preferredCurrency || 'NZD');
+  const [allocations, setAllocations] = useState<Record<string, string>>({});
   const [manualEquivalent, setManualEquivalent] = useState('');
   const [retailer, setRetailer] = useState('');
   const [branch, setBranch] = useState('');
   const [url, setUrl] = useState('');
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
 
   const personMap = useMemo(() => new Map(people.map((p) => [p.id, p])), [people]);
@@ -64,56 +73,31 @@ export const ShoppingListView: React.FC = () => {
 
   const filteredItems = useMemo(() => {
     return shoppingItems.filter((item) => {
-      if (item.archived) return false;
+      if (selectedItemId && item.id !== selectedItemId) return false;
+      if (item.archived && item.id !== selectedItemId) return false;
+      if (!matchesSearch(search, item.name, item.notes, item.retailer, ...item.categories)) return false;
       if (statusFilter === 'to_buy' && item.purchased) return false;
       if (statusFilter === 'purchased' && !item.purchased) return false;
       if (statusFilter === 'wrapped' && !item.wrapped) return false;
       if (collectionFilter !== 'all' && !item.collectionIds.includes(collectionFilter)) return false;
       if (personFilter !== 'all' && !item.recipientIds.includes(personFilter)) return false;
       return true;
-    });
-  }, [shoppingItems, statusFilter, collectionFilter, personFilter]);
-
-  // Per-currency totals (never silently sum mixed currencies!)
-  const currencyTotals = useMemo(() => {
-    const byCurrency = new Map<
-      string,
-      { purchased: number; outstanding: number; total: number; unpricedCount: number }
-    >();
-
-    for (const item of filteredItems) {
-      const useEquivalent =
-        item.currency !== preferredCurrency &&
-        item.manualEquivalentPrice !== null &&
-        item.manualEquivalentPrice !== undefined;
-      const cur = useEquivalent ? preferredCurrency : item.currency;
-
-      const entry = byCurrency.get(cur) || {
-        purchased: 0,
-        outstanding: 0,
-        total: 0,
-        unpricedCount: 0,
-      };
-
-      const itemTotal = useEquivalent
-        ? item.manualEquivalentPrice!
-        : computeShoppingItemTotal(item);
-
-      if (itemTotal === null) {
-        entry.unpricedCount += 1;
-      } else {
-        entry.total += itemTotal;
-        if (item.purchased) {
-          entry.purchased += itemTotal;
-        } else {
-          entry.outstanding += itemTotal;
-        }
+    }).sort((a, b) => {
+      if (sort === 'name') return a.name.localeCompare(b.name);
+      if (sort === 'price') {
+        const first = computeShoppingItemTotal(a);
+        const second = computeShoppingItemTotal(b);
+        return Number(first === null) - Number(second === null) || a.currency.localeCompare(b.currency)
+          || (first ?? 0) - (second ?? 0);
       }
-      byCurrency.set(cur, entry);
-    }
+      return 0;
+    });
+  }, [shoppingItems, statusFilter, collectionFilter, personFilter, search, sort, selectedItemId]);
 
-    return Array.from(byCurrency.entries());
-  }, [filteredItems, preferredCurrency]);
+  const currencyTotals = useMemo(
+    () => summarizeShoppingCosts(filteredItems, preferredCurrency),
+    [filteredItems, preferredCurrency]
+  );
 
   const groupedSections = useMemo(() => {
     const visible = collapsePurchased
@@ -137,25 +121,18 @@ export const ShoppingListView: React.FC = () => {
         .map(([store, items]) => ({ key: store, title: store, items }));
     }
 
-    // By Recipient
-    const map = new Map<string, ShoppingItem[]>();
+    const map = new Map<string | null, ShoppingItem[]>();
     for (const item of visible) {
-      if (item.recipientIds.length === 0) {
-        const list = map.get('Unassigned') || [];
+      const recipients = item.recipientIds.length ? [...new Set(item.recipientIds)] : [null];
+      for (const id of recipients) {
+        const list = map.get(id) ?? [];
         list.push(item);
-        map.set('Unassigned', list);
-      } else {
-        for (const pid of item.recipientIds) {
-          const pName = personMap.get(pid)?.name || 'Person';
-          const list = map.get(pName) || [];
-          list.push(item);
-          map.set(pName, list);
-        }
+        map.set(id, list);
       }
     }
-    return Array.from(map.entries())
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([name, items]) => ({ key: name, title: name, items }));
+    return Array.from(map.entries()).map(([id, items]) => ({
+      key: id ?? 'unassigned', title: id ? personMap.get(id)?.name ?? 'Former recipient' : 'Unassigned', items,
+    })).sort((a, b) => a.title.localeCompare(b.title));
   }, [filteredItems, groupBy, collapsePurchased, personMap]);
 
   const purchasedCollapsedCount = useMemo(
@@ -175,6 +152,7 @@ export const ShoppingListView: React.FC = () => {
     setIsJointPurchase(false);
     setCurrency(preferredCurrency);
     setManualEquivalent('');
+    setAllocations({});
     setRetailer('');
     setBranch('');
     setUrl('');
@@ -201,10 +179,9 @@ export const ShoppingListView: React.FC = () => {
     setIsJointPurchase(item.isJointPurchase);
     setCurrency(item.currency);
     setManualEquivalent(
-      item.manualEquivalentPrice !== null && item.manualEquivalentPrice !== undefined
-        ? String(item.manualEquivalentPrice)
-        : ''
+      getManualEquivalent(item, preferredCurrency)?.toString() ?? ''
     );
+    setAllocations(Object.fromEntries(Object.entries(item.recipientAllocations ?? {}).map(([id, amount]) => [id, String(amount)])));
     setRetailer(item.retailer || '');
     setBranch(item.branch || '');
     setUrl(item.url || '');
@@ -233,6 +210,29 @@ export const ShoppingListView: React.FC = () => {
     const parsedEquiv =
       currency !== preferredCurrency && manualEquivalent.trim() ? Number(manualEquivalent) : null;
 
+    if ([parsedUnit, parsedContrib, parsedEquiv].some((amount) =>
+      amount !== null && (!Number.isFinite(amount) || amount < 0))) {
+      setModalError('Enter valid, non-negative amounts.');
+      return;
+    }
+
+    const shared = isSharedGift && recipientIds.length > 1;
+    const allocated = Object.fromEntries(recipientIds.slice(0, 8).flatMap((id) =>
+      allocations[id]?.trim() ? [[id, Number(allocations[id])]] : []));
+    const allocationValues = Object.values(allocated);
+    const total = computeShoppingItemTotal({
+      personalContribution: parsedContrib, unitPrice: parsedUnit, quantity, isSharedGift: shared,
+    });
+    if (allocationValues.some((amount) => !Number.isFinite(amount) || amount < 0 || amount > 1000000)
+      || (allocationValues.length > 0 && (total === null || allocationValues.reduce((a, b) => a + b, 0) > total + 1e-8))) {
+      setModalError('Allocations need a known total and cannot add up to more than it.');
+      return;
+    }
+
+    const preserveOtherEquivalent = editingItem?.currency === currency
+      && editingItem.manualEquivalentCurrency !== preferredCurrency
+      && parsedEquiv === null;
+
     setSaving(true);
     try {
       const payload = {
@@ -240,13 +240,17 @@ export const ShoppingListView: React.FC = () => {
         recipientIds,
         collectionIds,
         categories: editingItem?.categories || [],
-        quantity,
+        quantity: isSharedGift && recipientIds.length > 1 ? 1 : quantity,
         isSharedGift: recipientIds.length > 1 ? isSharedGift : false,
         unitPrice: parsedUnit,
         personalContribution: parsedContrib,
+        recipientAllocations: allocated,
         isJointPurchase,
         currency,
-        manualEquivalentPrice: parsedEquiv,
+        ...(preserveOtherEquivalent ? {} : {
+          manualEquivalentPrice: parsedEquiv,
+          manualEquivalentCurrency: parsedEquiv === null ? null : preferredCurrency,
+        }),
         retailer: retailer || null,
         branch: branch || null,
         url: safeUrl,
@@ -258,8 +262,19 @@ export const ShoppingListView: React.FC = () => {
         await createShoppingItem(firebaseUser.uid, payload);
       }
       setModalOpen(false);
+    } catch {
+      setModalError('Could not save this shopping item. Check the values and try again.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleShoppingAction = async (operation: () => Promise<void>) => {
+    setActionError(null);
+    try {
+      await operation();
+    } catch {
+      setActionError('Could not update the shopping list. Refresh the list and try again.');
     }
   };
 
@@ -269,8 +284,12 @@ export const ShoppingListView: React.FC = () => {
       setModalError('Purchased items are protected from deletion. Uncheck purchased first.');
       return;
     }
-    await releaseShoppingClaim(firebaseUser.uid, item, shoppingItems);
-    setModalOpen(false);
+    try {
+      await releaseShoppingClaim(firebaseUser.uid, item.id);
+      setModalOpen(false);
+    } catch {
+      setModalError('Could not remove this item. Refresh the list and try again.');
+    }
   };
 
   return (
@@ -297,6 +316,10 @@ export const ShoppingListView: React.FC = () => {
         </button>
       </div>
 
+      {actionError && <p role="alert" className="text-sm text-[var(--uw-primary)]">{actionError}</p>}
+
+      <BudgetPanel />
+
       {/* Totals Summary Bar */}
       {filteredItems.length > 0 && (
         <div className="rounded-3xl bg-[var(--uw-surface)] border border-[var(--uw-border)] p-5 space-y-3">
@@ -310,7 +333,7 @@ export const ShoppingListView: React.FC = () => {
                   Outstanding ({cur})
                 </span>
                 <span className="text-xl font-bold tabular-nums text-[var(--uw-primary)]">
-                  {formatMoney(stats.outstanding, cur)}
+                  {stats.outstanding === null ? '—' : formatMoney(stats.outstanding, cur)}
                 </span>
               </div>
               <div>
@@ -318,7 +341,7 @@ export const ShoppingListView: React.FC = () => {
                   Purchased ({cur})
                 </span>
                 <span className="text-xl font-bold tabular-nums text-[var(--uw-forest)]">
-                  {formatMoney(stats.purchased, cur)}
+                  {stats.purchased === null ? '—' : formatMoney(stats.purchased, cur)}
                 </span>
               </div>
               <div>
@@ -326,7 +349,7 @@ export const ShoppingListView: React.FC = () => {
                   Total committed ({cur})
                 </span>
                 <span className="text-xl font-bold tabular-nums">
-                  {formatMoney(stats.total, cur)}
+                  {stats.total === null ? '—' : formatMoney(stats.total, cur)}
                 </span>
               </div>
               <div>
@@ -340,6 +363,16 @@ export const ShoppingListView: React.FC = () => {
         </div>
       )}
 
+      <div className="flex flex-wrap gap-2">
+        {selectedItemId && <button type="button" className="rounded-xl border border-[var(--uw-border)] p-2 text-sm"
+          onClick={() => setSelectedItemId(null)}>Show all shopping</button>}
+        <input type="search" aria-label="Search shopping" value={search} onChange={(event) => setSearch(event.target.value)}
+          placeholder="Find an item, store or note" className="min-w-0 flex-1 rounded-xl border border-[var(--uw-border)] bg-[var(--uw-surface)] px-3 py-2 text-sm" />
+        <select aria-label="Sort shopping" value={sort} onChange={(event) => setSort(event.target.value as typeof sort)}
+          className="rounded-xl border border-[var(--uw-border)] bg-[var(--uw-surface)] px-3 py-2 text-sm">
+          <option value="recent">Recent</option><option value="name">Name</option><option value="price">Price by currency</option>
+        </select>
+      </div>
       {/* Grouping & Filters */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -380,7 +413,7 @@ export const ShoppingListView: React.FC = () => {
           </button>
         </div>
 
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-3 gap-2 [&>select]:min-w-0">
           <select
             aria-label="Filter shopping by status"
             value={statusFilter}
@@ -464,6 +497,7 @@ export const ShoppingListView: React.FC = () => {
                       .filter(Boolean) as string[];
                     const linkedGift = item.giftId ? giftMap.get(item.giftId) : undefined;
                     const itemTotal = computeShoppingItemTotal(item);
+                    const equivalent = getManualEquivalent(item, preferredCurrency);
                     const safeUrl = sanitizeExternalUrl(item.url);
 
                     const hasPriceOverride =
@@ -488,7 +522,8 @@ export const ShoppingListView: React.FC = () => {
                             aria-label={`Mark ${item.name} as purchased`}
                             onClick={() =>
                               firebaseUser &&
-                              void toggleShoppingPurchased(firebaseUser.uid, item, !item.purchased)
+                              void handleShoppingAction(() =>
+                                toggleShoppingPurchased(firebaseUser.uid, item.id, !item.purchased))
                             }
                             className="min-w-[44px] min-h-[44px] -ml-2 flex items-center justify-center shrink-0"
                           >
@@ -567,7 +602,7 @@ export const ShoppingListView: React.FC = () => {
                             aria-label={`Mark ${item.name} as wrapped`}
                             onClick={() =>
                               firebaseUser &&
-                              void toggleShoppingWrapped(firebaseUser.uid, item.id, !item.wrapped)
+                              void handleShoppingAction(() => toggleShoppingWrapped(firebaseUser.uid, item.id, !item.wrapped))
                             }
                             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border min-h-[38px] transition-colors ${
                               item.wrapped
@@ -585,11 +620,9 @@ export const ShoppingListView: React.FC = () => {
                                 ? formatMoney(itemTotal, item.currency)
                                 : 'Unpriced'}
                             </span>
-                            {item.currency !== preferredCurrency &&
-                              item.manualEquivalentPrice !== null &&
-                              item.manualEquivalentPrice !== undefined && (
+                            {equivalent !== null && (
                                 <span className="block text-[11px] text-[var(--uw-text-muted)] tabular-nums">
-                                  ≈ {formatMoney(item.manualEquivalentPrice, preferredCurrency)}
+                                  ≈ {formatMoney(equivalent, preferredCurrency)}
                                 </span>
                               )}
                           </div>
@@ -747,7 +780,11 @@ export const ShoppingListView: React.FC = () => {
                   <select
                     id="shop-currency"
                     value={currency}
-                    onChange={(e) => setCurrency(e.target.value)}
+                    onChange={(e) => {
+                      setCurrency(e.target.value);
+                      setManualEquivalent('');
+                      setAllocations({});
+                    }}
                     className="w-full rounded-xl border border-[var(--uw-border)] bg-[var(--uw-bg)] px-3 py-2.5 text-sm"
                   >
                     {CURRENCIES.map((c) => (
@@ -766,7 +803,8 @@ export const ShoppingListView: React.FC = () => {
                     type="number"
                     min="1"
                     max="999"
-                    value={quantity}
+                    value={isSharedGift && recipientIds.length > 1 ? 1 : quantity}
+                    disabled={isSharedGift && recipientIds.length > 1}
                     onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))}
                     className="w-full rounded-xl border border-[var(--uw-border)] bg-[var(--uw-bg)] px-3 py-2.5 text-sm tabular-nums"
                   />
@@ -786,7 +824,7 @@ export const ShoppingListView: React.FC = () => {
               {isJointPurchase && (
                 <div>
                   <label className="block text-sm font-semibold mb-1.5" htmlFor="shop-contrib">
-                    Your private contribution ({currency})
+                    Your total private contribution ({currency})
                   </label>
                   <input
                     id="shop-contrib"
@@ -800,6 +838,20 @@ export const ShoppingListView: React.FC = () => {
                   />
                 </div>
               )}
+
+              {recipientIds.length > 1 && <fieldset className="space-y-2">
+                <legend className="text-sm font-semibold">Private recipient allocations ({currency})</legend>
+                <p className="text-xs text-[var(--uw-text-muted)]">Optional amounts for up to eight recipients. Leave a field blank if its share is unknown.</p>
+                {recipientIds.slice(0, 8).map((id) => <label key={id} className="block text-sm">
+                  {personMap.get(id)?.name ?? 'Recipient'}
+                  <input type="number" min="0" max="1000000" step="0.01"
+                    className="block w-full rounded-xl border border-[var(--uw-border)] bg-[var(--uw-bg)] px-3 py-2"
+                    value={allocations[id] ?? ''} onChange={(event) => {
+                      const amount = event.target.value;
+                      setAllocations((previous) => ({ ...previous, [id]: amount }));
+                    }} />
+                </label>)}
+              </fieldset>}
 
               {currency !== preferredCurrency && (
                 <div>

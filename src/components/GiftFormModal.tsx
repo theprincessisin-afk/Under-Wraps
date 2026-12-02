@@ -1,13 +1,15 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Inbox, ShoppingBag, Users, X } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { createGift, updateGift } from '../services/firestoreService';
 import {
   CURRENCIES,
   DEFAULT_GIFT_CATEGORIES,
-  sanitizeExternalUrl,
+  productUrl,
   type GiftIdea,
 } from '../types/domain';
+
+import type { ProductMetadata } from '../services/productMetadata';
 
 interface GiftFormModalProps {
   open: boolean;
@@ -16,6 +18,7 @@ interface GiftFormModalProps {
   defaultPersonId?: string | null;
   defaultInbox?: boolean;
   defaultCollectionId?: string | null;
+  captureUrl?: string;
 }
 
 export const GiftFormModal: React.FC<GiftFormModalProps> = ({
@@ -25,8 +28,9 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
   defaultPersonId = null,
   defaultInbox = false,
   defaultCollectionId = null,
+  captureUrl = '',
 }) => {
-  const { firebaseUser, profile, people, collections, gifts } = useApp();
+  const { firebaseUser, profile, people, collections, gifts, shoppingItems } = useApp();
 
   const [name, setName] = useState('');
   const [isInbox, setIsInbox] = useState(false);
@@ -34,34 +38,59 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
   const [collectionIds, setCollectionIds] = useState<string[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
   const [suggestedPrice, setSuggestedPrice] = useState('');
-  const [currency, setCurrency] = useState(profile?.preferredCurrency || 'NZD');
+  const [currency, setCurrency] = useState('');
   const [retailer, setRetailer] = useState('');
   const [branch, setBranch] = useState('');
   const [url, setUrl] = useState('');
   const [photoUrl, setPhotoUrl] = useState('');
+  const [productCategory, setProductCategory] = useState('');
+  const [availability, setAvailability] = useState('');
   const [description, setDescription] = useState('');
   const [notes, setNotes] = useState('');
   const [quantity, setQuantity] = useState(1);
   const [isSharedGift, setIsSharedGift] = useState(false);
   const [claimOnCreation, setClaimOnCreation] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [lookup, setLookup] = useState('');
+  const [retry, setRetry] = useState(0);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const touched = useRef(new Set<keyof ProductMetadata>());
+  const extracted = useRef(new Set<keyof ProductMetadata>());
+  const previousUrl = useRef('');
+  const preferredCurrency = profile?.preferredCurrency || 'NZD';
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open || !firebaseUser) return;
+    const element = dialog.current;
+    if (element && !element.open) element.showModal();
+    return () => { if (element?.open) element.close(); };
+  }, [open, firebaseUser]);
 
   const activePeople = useMemo(() => people.filter((p) => !p.archived), [people]);
   const activeCollections = useMemo(() => collections.filter((c) => !c.archived), [collections]);
 
   const knownRetailers = useMemo(() => {
     const set = new Set<string>();
-    for (const g of gifts) {
+    for (const g of [...gifts, ...shoppingItems]) {
       if (g.retailer?.trim()) set.add(g.retailer.trim());
     }
     return Array.from(set).sort();
-  }, [gifts]);
+  }, [gifts, shoppingItems]);
 
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setLookup('');
+    setRetry(0);
+    touched.current.clear();
+    extracted.current.clear();
+    previousUrl.current = '';
     if (editingGift) {
+      for (const key of ['name', 'photoUrl', 'description', 'suggestedPrice', 'currency', 'retailer', 'productCategory', 'availability'] as const) {
+        if (editingGift[key] != null && editingGift[key] !== '') touched.current.add(key);
+      }
+      previousUrl.current = editingGift.url ?? '';
       setName(editingGift.name);
       setIsInbox(editingGift.isInbox);
       setRecipientIds(editingGift.recipientIds);
@@ -78,6 +107,8 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
       setUrl(editingGift.url || '');
       setPhotoUrl(editingGift.photoUrl || '');
       setDescription(editingGift.description || '');
+      setProductCategory(editingGift.productCategory ?? '');
+      setAvailability(editingGift.availability ?? '');
       setNotes(editingGift.notes || '');
       setQuantity(editingGift.quantity || 1);
       setIsSharedGift(editingGift.isSharedGift);
@@ -89,18 +120,77 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
       setCollectionIds(defaultCollectionId ? [defaultCollectionId] : []);
       setCategories([]);
       setSuggestedPrice('');
-      setCurrency(profile?.preferredCurrency || 'NZD');
+      setCurrency('');
       setRetailer('');
       setBranch('');
-      setUrl('');
+      setUrl(captureUrl);
       setPhotoUrl('');
       setDescription('');
+      setProductCategory('');
+      setAvailability('');
       setNotes('');
       setQuantity(1);
       setIsSharedGift(false);
       setClaimOnCreation(false);
     }
-  }, [open, editingGift, defaultPersonId, defaultInbox, defaultCollectionId, profile?.preferredCurrency]);
+  }, [open, editingGift, defaultPersonId, defaultInbox, defaultCollectionId, captureUrl]);
+
+  useEffect(() => {
+    if (!open || !firebaseUser) return;
+    const link = productUrl(url);
+    const setters = {
+      name: setName, photoUrl: setPhotoUrl, description: setDescription, retailer: setRetailer,
+      suggestedPrice: setSuggestedPrice, currency: setCurrency, productCategory: setProductCategory, availability: setAvailability,
+    };
+    if (previousUrl.current !== url) {
+      for (const key of extracted.current) {
+        if (!touched.current.has(key)) setters[key]('');
+      }
+      extracted.current.clear();
+      previousUrl.current = url;
+    }
+    if (!link || (retry === 0 && editingGift?.url === url)) {
+      setLookup('');
+      return;
+    }
+    setLookup('Looking for product details…');
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const { fetchProductMetadata } = await import('../services/productMetadata');
+        if (controller.signal.aborted) return;
+        const details = await fetchProductMetadata(link, controller.signal);
+        if (controller.signal.aborted) return;
+        let applied = false;
+        for (const key of Object.keys(setters) as Array<keyof ProductMetadata>) {
+          const value = details[key];
+          if (!value || touched.current.has(key)) continue;
+          if (key === 'suggestedPrice' && touched.current.has('currency')) continue;
+          if (key === 'currency' && touched.current.has('suggestedPrice')) continue;
+          setters[key](value);
+          extracted.current.add(key);
+          applied = true;
+        }
+        setLookup(applied ? 'Product details added. Review or edit before saving.' : 'No additional product details found. You can still save the link.');
+      } catch {
+        if (!controller.signal.aborted) setLookup('Could not read product details. You can still save the link or add details manually.');
+      }
+    }, 450);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [open, firebaseUser, url, editingGift, retry]);
+
+  const edit = (field: keyof ProductMetadata, setter: (value: string) => void, value: string) => {
+    if (field === 'currency' && value !== currency && extracted.current.has('suggestedPrice') && !touched.current.has('suggestedPrice')) {
+      setSuggestedPrice('');
+      extracted.current.delete('suggestedPrice');
+    }
+    touched.current.add(field);
+    setter(value);
+  };
+  const canSaveLink = Boolean(productUrl(url));
 
   if (!open || !firebaseUser) return null;
 
@@ -111,12 +201,14 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    const submitter = (e.nativeEvent as SubmitEvent).submitter;
+    const quickSave = submitter?.getAttribute('value') === 'quick-inbox';
 
-    if (!name.trim()) {
+    if (!name.trim() && !(isInbox && canSaveLink)) {
       setError('Please enter a gift name.');
       return;
     }
-    if (isInbox && !retailer.trim()) {
+    if (isInbox && !retailer.trim() && !canSaveLink) {
       setError('Private Ideas Inbox items require a store or source (e.g. Weekend Market, Bookshop).');
       return;
     }
@@ -125,40 +217,46 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
       return;
     }
 
-    const safeUrl = url.trim() ? sanitizeExternalUrl(url) : null;
+    const safeUrl = productUrl(url) ?? null;
     if (url.trim() && !safeUrl) {
       setError('Product link must start with https:// or http://');
       return;
     }
-    const safePhoto = photoUrl.trim() ? sanitizeExternalUrl(photoUrl) : null;
+    const safePhoto = productUrl(photoUrl) ?? null;
     if (photoUrl.trim() && !safePhoto) {
       setError('Photo link must start with https:// or http://');
       return;
     }
 
     const parsedPrice = suggestedPrice.trim() ? Number(suggestedPrice) : null;
-    if (parsedPrice !== null && (Number.isNaN(parsedPrice) || parsedPrice < 0)) {
+    if (parsedPrice !== null && (!Number.isFinite(parsedPrice) || parsedPrice < 0)) {
       setError('Please enter a valid price.');
       return;
     }
 
+    if ((parsedPrice !== null || currency) && !/^[A-Z]{3}$/.test(currency)) {
+      setError('Choose a currency for this price.');
+      return;
+    }
     setSaving(true);
     try {
       const payload = {
-        name,
+        name: name.trim() || safeUrl!.slice(0, 200),
         description: description || null,
         photoUrl: safePhoto,
         url: safeUrl,
         isInbox,
         recipientIds: isInbox ? [] : recipientIds,
-        collectionIds,
+        collectionIds: quickSave ? [] : collectionIds,
         categories,
         suggestedPrice: parsedPrice,
-        currency,
-        retailer: retailer || null,
+        currency: currency || preferredCurrency,
+        productCategory: productCategory || null,
+        availability: availability || null,
+        retailer: retailer.trim() || (isInbox && safeUrl ? new URL(safeUrl).hostname.slice(0, 120) : null),
         branch: branch || null,
         notes: notes || null,
-        quantity,
+        quantity: !isInbox && isSharedGift && recipientIds.length > 1 ? 1 : quantity,
         isSharedGift: !isInbox && recipientIds.length > 1 ? isSharedGift : false,
       };
 
@@ -171,16 +269,19 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
         });
       }
       onClose();
+    } catch {
+      setError('Could not save this gift. Check the values and try again.');
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-sm p-0 sm:p-4">
+    <dialog ref={dialog} aria-labelledby="gift-form-title" onCancel={(event) => { event.preventDefault(); onClose(); }}
+      className="fixed inset-0 m-0 h-full max-h-none w-full max-w-none items-end justify-center bg-transparent p-0 text-[var(--uw-text)] backdrop:bg-black/50 open:flex sm:items-center sm:p-4">
       <div className="w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-[var(--uw-surface)] border border-[var(--uw-border)] shadow-xl text-[var(--uw-text)]">
         <div className="sticky top-0 z-10 flex items-center justify-between px-6 py-4 bg-[var(--uw-surface)] border-b border-[var(--uw-border)]">
-          <h2 className="text-lg font-bold">
+          <h2 id="gift-form-title" className="text-lg font-bold">
             {editingGift ? 'Edit gift idea' : 'Add gift idea'}
           </h2>
           <button
@@ -194,6 +295,20 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="p-6 space-y-5">
+          <div className="space-y-2">
+            <label className="block text-sm font-semibold" htmlFor="gift-url">Product URL</label>
+            <div className="flex flex-wrap gap-2">
+              <input id="gift-url" autoFocus={!editingGift} type="url" maxLength={2000} value={url} onChange={(event) => setUrl(event.target.value)}
+                placeholder="Paste a product link"
+                className="min-w-0 flex-1 rounded-xl border border-[var(--uw-border)] bg-[var(--uw-bg)] px-3.5 py-2.5 text-sm" />
+              <button type="button" onClick={() => setRetry((attempt) => attempt + 1)} disabled={!canSaveLink}
+                className="rounded-xl border border-[var(--uw-border)] px-3 py-2 text-sm font-semibold disabled:opacity-50">Get details</button>
+              {!editingGift && isInbox && canSaveLink && <button type="submit" value="quick-inbox" disabled={saving}
+                className="rounded-xl bg-[var(--uw-primary)] px-3 py-2 text-sm font-semibold text-[var(--uw-primary-fg)] disabled:opacity-50">Save to inbox</button>}
+            </div>
+            {lookup && <p role="status" className="text-sm text-[var(--uw-text-muted)]">{lookup}</p>}
+          </div>
+
           {/* Destination Mode: Recipient Board vs Ideas Inbox */}
           <div className="grid grid-cols-2 gap-2.5 p-1 rounded-2xl bg-[var(--uw-surface-muted)]">
             <button
@@ -230,15 +345,15 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
 
           <div>
             <label className="block text-sm font-semibold mb-1.5" htmlFor="gift-name">
-              Gift name *
+              Gift name
             </label>
             <input
               id="gift-name"
               type="text"
-              required
+              required={!(isInbox && canSaveLink)}
               maxLength={200}
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => edit('name', setName, e.target.value)}
               placeholder="e.g. Merino wool scarf or Ceramic pour-over"
               className="w-full rounded-xl border border-[var(--uw-border)] bg-[var(--uw-bg)] px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--uw-ring)]"
             />
@@ -316,10 +431,10 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
                 id="gift-retailer"
                 type="text"
                 list="uw-retailer-list"
-                required={isInbox}
+                required={isInbox && !canSaveLink}
                 maxLength={120}
                 value={retailer}
-                onChange={(e) => setRetailer(e.target.value)}
+                onChange={(e) => edit('retailer', setRetailer, e.target.value)}
                 placeholder={isInbox ? 'e.g. Saturday Market, Unity Books' : 'Optional retailer'}
                 className="w-full rounded-xl border border-[var(--uw-border)] bg-[var(--uw-bg)] px-3.5 py-2.5 text-sm"
               />
@@ -354,11 +469,11 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
               <input
                 id="gift-price"
                 type="number"
-                step="0.01"
+                step="any"
                 min="0"
                 max="1000000"
                 value={suggestedPrice}
-                onChange={(e) => setSuggestedPrice(e.target.value)}
+                onChange={(e) => edit('suggestedPrice', setSuggestedPrice, e.target.value)}
                 placeholder="0.00"
                 className="w-full rounded-xl border border-[var(--uw-border)] bg-[var(--uw-bg)] px-3.5 py-2.5 text-sm tabular-nums"
               />
@@ -368,18 +483,13 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
               <label className="block text-sm font-semibold mb-1.5" htmlFor="gift-currency">
                 Currency
               </label>
-              <select
-                id="gift-currency"
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value)}
-                className="w-full rounded-xl border border-[var(--uw-border)] bg-[var(--uw-bg)] px-3 py-2.5 text-sm"
-              >
-                {CURRENCIES.map((c) => (
-                  <option key={c.code} value={c.code}>
-                    {c.code}
-                  </option>
-                ))}
-              </select>
+              <input id="gift-currency" list="gift-currency-codes" maxLength={3} value={currency}
+                onChange={(event) => edit('currency', setCurrency, event.target.value.toUpperCase())}
+                placeholder="e.g. NZD"
+                className="w-full rounded-xl border border-[var(--uw-border)] bg-[var(--uw-bg)] px-3.5 py-2.5 text-sm" />
+              <datalist id="gift-currency-codes">
+                {CURRENCIES.map((entry) => <option key={entry.code} value={entry.code} />)}
+              </datalist>
             </div>
 
             <div>
@@ -391,7 +501,8 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
                 type="number"
                 min="1"
                 max="999"
-                value={quantity}
+                value={!isInbox && isSharedGift && recipientIds.length > 1 ? 1 : quantity}
+                disabled={!isInbox && isSharedGift && recipientIds.length > 1}
                 onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))}
                 className="w-full rounded-xl border border-[var(--uw-border)] bg-[var(--uw-bg)] px-3.5 py-2.5 text-sm tabular-nums"
               />
@@ -399,21 +510,6 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-sm font-semibold mb-1.5" htmlFor="gift-url">
-                Product link (URL)
-              </label>
-              <input
-                id="gift-url"
-                type="url"
-                maxLength={2000}
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                placeholder="https://..."
-                className="w-full rounded-xl border border-[var(--uw-border)] bg-[var(--uw-bg)] px-3.5 py-2.5 text-sm"
-              />
-            </div>
-
             <div>
               <label className="block text-sm font-semibold mb-1.5" htmlFor="gift-photo">
                 Photo URL (optional)
@@ -423,14 +519,24 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
                 type="url"
                 maxLength={2000}
                 value={photoUrl}
-                onChange={(e) => setPhotoUrl(e.target.value)}
+                onChange={(e) => edit('photoUrl', setPhotoUrl, e.target.value)}
                 placeholder="https://..."
                 className="w-full rounded-xl border border-[var(--uw-border)] bg-[var(--uw-bg)] px-3.5 py-2.5 text-sm"
               />
             </div>
           </div>
 
-          {activeCollections.length > 0 && (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="block text-sm font-semibold">Product category
+              <input maxLength={120} value={productCategory} onChange={(event) => edit('productCategory', setProductCategory, event.target.value)}
+                className="block w-full rounded-xl border border-[var(--uw-border)] bg-[var(--uw-bg)] px-3 py-2" />
+            </label>
+            <label className="block text-sm font-semibold">Availability
+              <input maxLength={120} value={availability} onChange={(event) => edit('availability', setAvailability, event.target.value)}
+                className="block w-full rounded-xl border border-[var(--uw-border)] bg-[var(--uw-bg)] px-3 py-2" />
+            </label>
+          </div>
+          {(!isInbox || collectionIds.length > 0) && activeCollections.length > 0 && (
             <div>
               <span className="block text-sm font-semibold mb-1.5">Event collections</span>
               <div className="flex flex-wrap gap-2">
@@ -487,7 +593,7 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
               rows={2}
               maxLength={2000}
               value={description}
-              onChange={(e) => setDescription(e.target.value)}
+              onChange={(e) => edit('description', setDescription, e.target.value)}
               placeholder="Colour, edition, size, or why they would love it"
               className="w-full rounded-xl border border-[var(--uw-border)] bg-[var(--uw-bg)] px-3.5 py-2 text-sm"
             />
@@ -521,11 +627,11 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
               disabled={saving}
               className="flex-1 rounded-xl bg-[var(--uw-primary)] text-[var(--uw-primary-fg)] py-3 text-sm font-semibold min-h-[44px] disabled:opacity-60"
             >
-              {saving ? 'Saving...' : editingGift ? 'Save changes' : 'Save gift idea'}
+              {saving ? 'Saving...' : editingGift ? 'Save changes' : isInbox && canSaveLink ? 'Save link and details' : 'Save gift idea'}
             </button>
           </div>
         </form>
       </div>
-    </div>
+    </dialog>
   );
 };

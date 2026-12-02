@@ -44,9 +44,60 @@ service cloud.firestore {
     }
 
     function isValidStringList(listVal, maxItems) {
-      return listVal is list
-        && listVal.size() <= maxItems
-        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 128));
+      return listVal is list && listVal.size() <= maxItems
+        && listVal.toSet().size() == listVal.size()
+        && (listVal.size() == 0 || hasValidStringEntries(listVal));
+    }
+
+    // Joining and splitting checks every entry within the rules expression budget.
+    function hasValidStringEntries(values) {
+      let joined = values.join('|');
+      return joined.matches('^[^|]{1,128}([|][^|]{1,128})*$')
+        && joined.split('[|]') == values;
+    }
+
+    function isValidUidList(values) {
+      return isValidStringList(values, 20)
+        && (values.size() == 0 || values.join('|').matches('^[a-zA-Z0-9_-]+([|][a-zA-Z0-9_-]+)*$'));
+    }
+
+    function isRegisteredUid(uid) {
+      return isValidId(uid) && exists(/databases/$(database)/documents/users/$(uid));
+    }
+
+    function registeredRecipientAt(values, index) {
+      return values.size() <= index || exists(/databases/$(database)/documents/users/$(values[index]));
+    }
+
+    // Two access calls are reserved for the circle and current membership.
+    function areRegisteredRecipients(values) {
+      return values.size() <= 8
+        && registeredRecipientAt(values, 0)
+        && registeredRecipientAt(values, 1)
+        && registeredRecipientAt(values, 2)
+        && registeredRecipientAt(values, 3)
+        && registeredRecipientAt(values, 4)
+        && registeredRecipientAt(values, 5)
+        && registeredRecipientAt(values, 6)
+        && registeredRecipientAt(values, 7);
+    }
+
+    function validReferenceInfo(info) {
+      return info is map
+        && info.keys().hasOnly(['interests', 'sizes', 'preferences', 'existingPossessions'])
+        && isValidOptionalString(info, 'interests', 4000)
+        && isValidOptionalString(info, 'sizes', 4000)
+        && isValidOptionalString(info, 'preferences', 4000)
+        && isValidOptionalString(info, 'existingPossessions', 4000);
+    }
+
+    function validNotificationSettings(settings) {
+      return settings is map
+        && settings.keys().hasOnly([
+          'invitations', 'accessRequests', 'placeholderRegistered', 'jointPurchases',
+          'wishlistRemoved', 'replies', 'birthdays'
+        ])
+        && settings.values().removeAll([true, false]).size() == 0;
     }
 
     // 3. Entity Validation Blueprints
@@ -64,7 +115,7 @@ service cloud.firestore {
         && (!('birthday' in data) || data.birthday == null || (data.birthday is string && data.birthday.size() <= 10))
         && isValidCurrency(data.preferredCurrency)
         && data.theme in ['christmas', 'everyday']
-        && (!('notificationSettings' in data) || data.notificationSettings == null || data.notificationSettings is map)
+        && (!('notificationSettings' in data) || data.notificationSettings == null || validNotificationSettings(data.notificationSettings))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -73,7 +124,7 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'ownerId', 'name', 'profileType', 'onRadar', 'archived', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'id', 'ownerId', 'name', 'profileType', 'linkedUserId', 'email', 'birthday',
-          'relationship', 'avatarColor', 'avatarUrl', 'associatedAdultIds', 'circleId',
+          'relationship', 'avatarColor', 'avatarUrl', 'associatedAdultIds', 'circleId', 'registrationInviteId',
           'referenceInfo', 'privateNotes', 'mergedIntoPersonId', 'onRadar', 'archived',
           'createdAt', 'updatedAt'
         ])
@@ -90,7 +141,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'avatarUrl', 2000)
         && (!('associatedAdultIds' in data) || data.associatedAdultIds == null || isValidStringList(data.associatedAdultIds, 10))
         && isValidOptionalString(data, 'circleId', 128)
-        && (!('referenceInfo' in data) || data.referenceInfo == null || data.referenceInfo is map)
+        && (!('referenceInfo' in data) || data.referenceInfo == null || validReferenceInfo(data.referenceInfo))
         && isValidOptionalString(data, 'privateNotes', 4000)
         && isValidOptionalString(data, 'mergedIntoPersonId', 128)
         && data.onRadar is bool
@@ -130,7 +181,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'ownerId', 'createdByUid', 'name', 'description', 'photoUrl', 'url',
           'isInbox', 'recipientIds', 'recipientUserIds', 'collectionIds', 'categories',
-          'suggestedPrice', 'currency', 'retailer', 'branch', 'notes', 'quantity',
+          'suggestedPrice', 'productCategory', 'availability', 'currency', 'retailer', 'branch', 'notes', 'quantity',
           'isSharedGift', 'status', 'visibility', 'circleId', 'isWishlistItem',
           'archived', 'carriedForwardFromId', 'createdAt', 'updatedAt'
         ])
@@ -147,14 +198,17 @@ service cloud.firestore {
         && isValidStringList(data.recipientUserIds, 20)
         && isValidStringList(data.collectionIds, 20)
         && isValidStringList(data.categories, 10)
-        && (!data.isInbox || (('retailer' in data) && data.retailer is string && data.retailer.size() >= 1 && data.retailer.size() <= 120))
-        && (data.isInbox || data.recipientIds.size() >= 1)
+        && (data.isInbox
+          ? (data.recipientIds.size() == 0 && data.retailer is string && data.retailer.matches('.*[^[:space:]].*'))
+          : data.recipientIds.size() >= 1)
+        && isValidOptionalString(data, 'productCategory', 120)
+        && isValidOptionalString(data, 'availability', 120)
         && isValidOptionalNumber(data, 'suggestedPrice', 0, 1000000)
         && isValidCurrency(data.currency)
         && isValidOptionalString(data, 'retailer', 120)
         && isValidOptionalString(data, 'branch', 120)
         && isValidOptionalString(data, 'notes', 2000)
-        && data.quantity is number && data.quantity >= 1 && data.quantity <= 999
+        && data.quantity is int && data.quantity >= 1 && data.quantity <= 999
         && data.isSharedGift is bool
         && data.status in ['idea', 'claimed', 'purchased']
         && data.visibility in ['private', 'circle', 'group']
@@ -166,6 +220,21 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function validAllocationAmount(amounts, index) {
+      return amounts.size() <= index || (amounts[index] is number && amounts[index] >= 0 && amounts[index] <= 1000000);
+    }
+
+    function validAllocationValues(amounts) {
+      return amounts.size() <= 8 && validAllocationAmount(amounts, 0) && validAllocationAmount(amounts, 1)
+        && validAllocationAmount(amounts, 2) && validAllocationAmount(amounts, 3)
+        && validAllocationAmount(amounts, 4) && validAllocationAmount(amounts, 5)
+        && validAllocationAmount(amounts, 6) && validAllocationAmount(amounts, 7);
+    }
+
+    function validRecipientAllocations(allocations, recipients) {
+      return allocations is map && allocations.keys().hasOnly(recipients) && validAllocationValues(allocations.values());
+    }
+
     function isValidShoppingItem(data, userId, itemId) {
       return data.keys().hasAll([
           'id', 'ownerId', 'name', 'recipientIds', 'collectionIds', 'categories',
@@ -175,26 +244,34 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'ownerId', 'giftId', 'giftOwnerId', 'name', 'recipientIds',
           'collectionIds', 'categories', 'quantity', 'isSharedGift', 'unitPrice',
-          'personalContribution', 'currency', 'manualEquivalentPrice', 'retailer',
+          'personalContribution', 'currency', 'manualEquivalentPrice', 'manualEquivalentCurrency', 'retailer',
           'branch', 'url', 'photoUrl', 'notes', 'purchased', 'wrapped',
-          'isJointPurchase', 'sourceWishlistRemoved', 'allocations', 'archived',
+          'isJointPurchase', 'sourceWishlistRemoved', 'allocations', 'recipientAllocations', 'archived',
           'purchasedAt', 'createdAt', 'updatedAt'
         ])
         && data.id == itemId
         && data.ownerId == userId
         && data.ownerId == request.auth.uid
         && isValidOptionalString(data, 'giftId', 128)
-        && isValidOptionalString(data, 'giftOwnerId', 128)
+        && (
+          (data.get('giftId', null) == null && data.get('giftOwnerId', null) == null)
+          || (isValidId(data.get('giftId', null)) && data.get('giftOwnerId', null) == userId)
+        )
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
         && isValidStringList(data.recipientIds, 20)
         && isValidStringList(data.collectionIds, 20)
         && isValidStringList(data.categories, 10)
-        && data.quantity is number && data.quantity >= 1 && data.quantity <= 999
+        && data.quantity is int && data.quantity >= 1 && data.quantity <= 999
         && data.isSharedGift is bool
         && isValidOptionalNumber(data, 'unitPrice', 0, 1000000)
         && isValidOptionalNumber(data, 'personalContribution', 0, 1000000)
         && isValidCurrency(data.currency)
         && isValidOptionalNumber(data, 'manualEquivalentPrice', 0, 10000000)
+        && (data.get('manualEquivalentCurrency', null) == null || (
+          isValidCurrency(data.manualEquivalentCurrency)
+          && data.manualEquivalentCurrency != data.currency
+          && data.get('manualEquivalentPrice', null) is number
+        ))
         && isValidOptionalString(data, 'retailer', 120)
         && isValidOptionalString(data, 'branch', 120)
         && isValidOptionalString(data, 'url', 2000)
@@ -202,9 +279,10 @@ service cloud.firestore {
         && isValidOptionalString(data, 'notes', 2000)
         && data.purchased is bool
         && data.wrapped is bool
+        && validRecipientAllocations(data.get('recipientAllocations', {}), data.recipientIds)
         && data.isJointPurchase is bool
         && data.sourceWishlistRemoved is bool
-        && (!('allocations' in data) || data.allocations == null || (data.allocations is list && data.allocations.size() <= 20 && (data.allocations.size() == 0 || data.allocations[0] is map)))
+        && (!('allocations' in data) || data.allocations == null || (data.allocations is list && data.allocations.size() == 0))
         && data.archived is bool
         && (!('purchasedAt' in data) || data.purchasedAt == null || data.purchasedAt is timestamp)
         && data.createdAt is timestamp
@@ -220,7 +298,9 @@ service cloud.firestore {
         && data.id == budgetId
         && data.ownerId == userId
         && data.ownerId == request.auth.uid
-        && data.scope in ['collection', 'person', 'group']
+        && ((data.scope == 'collection' && isValidId(data.get('collectionId', null)))
+          || (data.scope == 'person' && isValidId(data.get('personId', null)))
+          || (data.scope == 'group' && data.get('groupPersonIds', []).size() >= 2))
         && data.amount is number && data.amount >= 0 && data.amount <= 10000000
         && isValidCurrency(data.currency)
         && isValidOptionalString(data, 'collectionId', 128)
@@ -236,8 +316,9 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'ownerId', 'name', 'description', 'photoUrl', 'url',
           'suggestedPrice', 'currency', 'retailer', 'categories', 'quantity',
-          'notes', 'archived', 'createdAt', 'updatedAt'
+          'notes', 'sharedWith', 'archived', 'createdAt', 'updatedAt'
         ])
+        && (!('sharedWith' in data) || (isValidUidList(data.sharedWith) && data.sharedWith.size() <= 8))
         && data.id == wishlistItemId
         && data.ownerId == userId
         && data.ownerId == request.auth.uid
@@ -249,7 +330,7 @@ service cloud.firestore {
         && isValidCurrency(data.currency)
         && isValidOptionalString(data, 'retailer', 120)
         && isValidStringList(data.categories, 10)
-        && data.quantity is number && data.quantity >= 1 && data.quantity <= 999
+        && data.quantity is int && data.quantity >= 1 && data.quantity <= 999
         && isValidOptionalString(data, 'notes', 2000)
         && data.archived is bool
         && data.createdAt is timestamp
@@ -273,13 +354,14 @@ service cloud.firestore {
 
     function isValidGiftingCircle(data, circleId) {
       return data.keys().hasAll(['id', 'createdByUid', 'subjectPersonName', 'archived', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'createdByUid', 'subjectPersonName', 'subjectUserId', 'subjectPersonId', 'archived', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'createdByUid', 'subjectPersonName', 'subjectUserId', 'subjectPersonId', 'sharedReference', 'archived', 'createdAt', 'updatedAt'])
         && data.id == circleId
         && data.createdByUid == request.auth.uid
         && data.subjectPersonName is string && data.subjectPersonName.size() >= 1 && data.subjectPersonName.size() <= 120
-        && isValidOptionalString(data, 'subjectUserId', 128)
-        && (!('subjectUserId' in data) || data.subjectUserId == null || data.subjectUserId != request.auth.uid)
+        && (data.get('subjectUserId', null) == null
+          || (isValidId(data.subjectUserId) && data.subjectUserId != request.auth.uid))
         && isValidOptionalString(data, 'subjectPersonId', 128)
+        && (!('sharedReference' in data) || validReferenceInfo(data.sharedReference))
         && data.archived is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -287,11 +369,49 @@ service cloud.firestore {
 
     function isValidCircleMember(data, circleId, memberId) {
       return data.keys().hasAll(['uid', 'circleId', 'role', 'joinedAt'])
-        && data.keys().hasOnly(['uid', 'circleId', 'role', 'joinedAt'])
+        && data.keys().hasOnly(['uid', 'circleId', 'role', 'joinedAt', 'inviteId'])
         && data.uid == memberId
         && data.circleId == circleId
         && data.role in ['creator', 'collaborator', 'adult_guardian']
         && data.joinedAt is timestamp;
+    }
+
+    // The gaps between exact, sorted recipient UIDs are safe range-query predicates.
+    function validAudienceBounds(bounds, recipients) {
+      let padded = recipients.concat(['~', '~', '~', '~', '~', '~', '~', '~']);
+      return recipients.size() <= 8
+        && bounds == {
+          'p0': padded[0], 'p1': padded[1], 'p2': padded[2], 'p3': padded[3],
+          'p4': padded[4], 'p5': padded[5], 'p6': padded[6], 'p7': padded[7]
+        }
+        && padded[0] <= padded[1] && padded[1] <= padded[2] && padded[2] <= padded[3]
+        && padded[3] <= padded[4] && padded[4] <= padded[5] && padded[5] <= padded[6]
+        && padded[6] <= padded[7];
+    }
+
+    function isInAudienceGap(bounds) {
+      return request.auth.uid < bounds.p0
+        || (request.auth.uid > bounds.p0 && request.auth.uid < bounds.p1)
+        || (request.auth.uid > bounds.p1 && request.auth.uid < bounds.p2)
+        || (request.auth.uid > bounds.p2 && request.auth.uid < bounds.p3)
+        || (request.auth.uid > bounds.p3 && request.auth.uid < bounds.p4)
+        || (request.auth.uid > bounds.p4 && request.auth.uid < bounds.p5)
+        || (request.auth.uid > bounds.p5 && request.auth.uid < bounds.p6)
+        || (request.auth.uid > bounds.p6 && request.auth.uid < bounds.p7)
+        || request.auth.uid > bounds.p7;
+    }
+
+    function validIdeaAudience(data, collectionName) {
+      return collectionName == 'sharedIdeas'
+        ? (data.get('audienceMode', null) == 'circle'
+          ? !('viewerUids' in data) && validAudienceBounds(data.audienceBounds, data.recipientUserIds)
+          : !('audienceMode' in data) && !('audienceBounds' in data) && 'viewerUids' in data)
+        : !('audienceMode' in data) && !('audienceBounds' in data) && !('viewerUids' in data);
+    }
+
+    function hasIdeaAudience(data) {
+      return data.get('audienceMode', null) == 'circle'
+        || request.auth.uid in data.get('viewerUids', []);
     }
 
     function isValidCircleSharedGift(data, circleId, giftId) {
@@ -304,18 +424,19 @@ service cloud.firestore {
           'id', 'circleId', 'authorUid', 'subjectUserId', 'memberUids', 'recipientUserIds',
           'name', 'description', 'photoUrl', 'url', 'suggestedPrice', 'currency',
           'retailer', 'branch', 'notes', 'categories', 'quantity', 'isSharedGift',
-          'status', 'createdAt', 'updatedAt'
+          'status', 'viewerUids', 'audienceMode', 'audienceBounds', 'createdAt', 'updatedAt'
         ])
         && data.id == giftId
         && data.circleId == circleId
-        && data.authorUid == request.auth.uid
-        && data.subjectUserId is string && data.subjectUserId.size() <= 128
-        && data.subjectUserId != request.auth.uid
+        && isValidId(data.authorUid)
+        && (data.subjectUserId == null || isValidId(data.subjectUserId))
         && isValidStringList(data.memberUids, 30)
-        && request.auth.uid in data.memberUids
-        && !(data.subjectUserId in data.memberUids)
-        && isValidStringList(data.recipientUserIds, 20)
-        && !(request.auth.uid in data.recipientUserIds)
+        && isValidUidList(data.recipientUserIds)
+        && (!('viewerUids' in data) || (
+          isValidUidList(data.viewerUids) && data.authorUid in data.viewerUids
+          && !data.viewerUids.hasAny(data.recipientUserIds)
+          && !(data.subjectUserId in data.viewerUids)
+        ))
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
         && isValidOptionalString(data, 'description', 2000)
         && isValidOptionalString(data, 'photoUrl', 2000)
@@ -326,7 +447,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'branch', 120)
         && isValidOptionalString(data, 'notes', 2000)
         && isValidStringList(data.categories, 10)
-        && data.quantity is number && data.quantity >= 1 && data.quantity <= 999
+        && data.quantity is int && data.quantity >= 1 && data.quantity <= 999
         && data.isSharedGift is bool
         && data.status in ['idea', 'claimed', 'purchased']
         && data.createdAt is timestamp
@@ -340,17 +461,18 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'circleId', 'authorUid', 'authorName', 'subjectUserId', 'memberUids',
-          'giftId', 'body', 'moderatedRemoved', 'moderatedByUid', 'createdAt', 'updatedAt'
+          'giftId', 'giftCreatedAt', 'body', 'moderatedRemoved', 'moderatedByUid', 'createdAt', 'updatedAt'
         ])
         && data.id == commentId
         && data.circleId == circleId
         && data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120
-        && data.subjectUserId is string && data.subjectUserId.size() <= 128
-        && data.subjectUserId != request.auth.uid
+        && (data.subjectUserId == null || isValidId(data.subjectUserId))
         && isValidStringList(data.memberUids, 30)
-        && !(data.subjectUserId in data.memberUids)
-        && isValidOptionalString(data, 'giftId', 128)
+        && (
+          (data.get('giftId', null) == null && data.get('giftCreatedAt', null) == null)
+          || (isValidId(data.get('giftId', null)) && data.get('giftCreatedAt', null) is timestamp)
+        )
         && data.body is string && data.body.size() >= 1 && data.body.size() <= 2000
         && data.moderatedRemoved is bool
         && isValidOptionalString(data, 'moderatedByUid', 128)
@@ -384,6 +506,39 @@ service cloud.firestore {
     }
 
     // 4. User Account & Strictly Private Personal Radar / Shopping Subcollections
+    function matchesAcceptedRegistration(userId, personId, data) {
+      let inviteId = data.get('registrationInviteId', null);
+      let invite = get(/databases/$(database)/documents/invitations/$(inviteId)).data;
+      return invite.inviterId == userId && invite.placeholderPersonId == personId
+        && invite.inviteType == 'register' && invite.status == 'accepted'
+        && invite.acceptedByUid == data.linkedUserId && isRegisteredUid(data.linkedUserId);
+    }
+
+    function canAcceptRegistrationLink(ownerUid, personId) {
+      let inviteId = incoming().get('registrationInviteId', null);
+      let path = /databases/$(database)/documents/invitations/$(inviteId);
+      let previous = get(path).data;
+      let accepted = getAfter(path).data;
+      return isValidId(inviteId) && previous.status == 'pending'
+        && previous.inviteType == 'register' && previous.inviterId == ownerUid
+        && previous.placeholderPersonId == personId && previous.inviteeEmail == request.auth.token.email
+        && accepted.status == 'accepted' && accepted.acceptedByUid == request.auth.uid
+        && existing().profileType == 'placeholder' && existing().archived == false
+        && existing().get('linkedUserId', null) == null
+        && isRegisteredUid(request.auth.uid)
+        && incoming().linkedUserId == request.auth.uid && incoming().profileType == 'registered'
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['linkedUserId', 'registrationInviteId', 'profileType', 'updatedAt']);
+    }
+
+    function personalGiftPath(userId, giftId) {
+      return /databases/$(database)/documents/users/$(userId)/gifts/$(giftId);
+    }
+
+    function claimSetChanged(userId, giftId) {
+      return getAfter(personalGiftPath(userId, giftId)).data.updatedAt == request.time;
+    }
+
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
       allow list: if false;
@@ -408,12 +563,16 @@ service cloud.firestore {
 
       match /people/{personId} {
         allow get: if isSignedIn() && isValidId(userId) && isValidId(personId) && isOwner(userId);
-        allow list: if isSignedIn() && isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isSignedIn() && isValidId(userId) && isOwner(userId);
         allow create: if isVerifiedUser()
           && isValidId(userId)
           && isValidId(personId)
           && isOwner(userId)
           && isValidPersonProfile(incoming(), userId, personId)
+          && incoming().get('linkedUserId', null) == null
+          && incoming().get('registrationInviteId', null) == null
+          && incoming().get('circleId', null) == null
+          && incoming().get('mergedIntoPersonId', null) == null
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerifiedUser()
@@ -427,25 +586,33 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'profileType', 'linkedUserId', 'email', 'birthday',
+              'name', 'profileType', 'email', 'birthday',
               'relationship', 'avatarColor', 'avatarUrl', 'associatedAdultIds',
-              'circleId', 'referenceInfo', 'privateNotes', 'onRadar', 'updatedAt'
+              'referenceInfo', 'privateNotes', 'onRadar', 'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'archived', 'mergedIntoPersonId', 'onRadar', 'updatedAt'
-            ])
+              'archived', 'onRadar', 'updatedAt'
+            ]) ||
+            (existing().profileType == 'placeholder' && existing().get('linkedUserId', null) == null
+              && incoming().profileType == 'registered' && isValidId(incoming().get('registrationInviteId', null))
+              && incoming().diff(existing()).affectedKeys().hasOnly(['profileType', 'linkedUserId', 'registrationInviteId', 'updatedAt'])
+              && matchesAcceptedRegistration(userId, personId, incoming()))
           );
-        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(personId) && isOwner(userId);
+        allow update: if isVerifiedUser() && !isOwner(userId)
+          && isValidId(userId) && isValidId(personId) && canAcceptRegistrationLink(userId, personId);
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(personId) && isOwner(userId)
+          && existing().get('linkedUserId', null) == null;
       }
 
       match /collections/{collectionId} {
         allow get: if isSignedIn() && isValidId(userId) && isValidId(collectionId) && isOwner(userId);
-        allow list: if isSignedIn() && isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isSignedIn() && isValidId(userId) && isOwner(userId);
         allow create: if isVerifiedUser()
           && isValidId(userId)
           && isValidId(collectionId)
           && isOwner(userId)
           && isValidEventCollection(incoming(), userId, collectionId)
+          && incoming().get('sharingGroupId', null) == null
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerifiedUser()
@@ -460,7 +627,7 @@ service cloud.firestore {
           && (
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'type', 'eventDate', 'isRecurring', 'personIds',
-              'sharingGroupId', 'notes', 'updatedAt'
+              'notes', 'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['archived', 'updatedAt'])
           );
@@ -469,12 +636,16 @@ service cloud.firestore {
 
       match /gifts/{giftId} {
         allow get: if isSignedIn() && isValidId(userId) && isValidId(giftId) && isOwner(userId);
-        allow list: if isSignedIn() && isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isSignedIn() && isValidId(userId) && isOwner(userId);
         allow create: if isVerifiedUser()
           && isValidId(userId)
           && isValidId(giftId)
           && isOwner(userId)
           && isValidGiftIdea(incoming(), userId, giftId)
+          && incoming().visibility == 'private'
+          && incoming().get('circleId', null) == null
+          && incoming().recipientUserIds.size() == 0
+          && incoming().isWishlistItem == false
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerifiedUser()
@@ -490,9 +661,8 @@ service cloud.firestore {
           && (
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'description', 'photoUrl', 'url', 'isInbox', 'recipientIds',
-              'recipientUserIds', 'collectionIds', 'categories', 'suggestedPrice',
-              'currency', 'retailer', 'branch', 'notes', 'quantity', 'isSharedGift',
-              'visibility', 'circleId', 'updatedAt'
+              'collectionIds', 'categories', 'suggestedPrice', 'productCategory', 'availability',
+              'currency', 'retailer', 'branch', 'notes', 'quantity', 'isSharedGift', 'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['archived', 'updatedAt'])
@@ -502,12 +672,14 @@ service cloud.firestore {
 
       match /shoppingItems/{itemId} {
         allow get: if isSignedIn() && isValidId(userId) && isValidId(itemId) && isOwner(userId);
-        allow list: if isSignedIn() && isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isSignedIn() && isValidId(userId) && isOwner(userId);
         allow create: if isVerifiedUser()
           && isValidId(userId)
           && isValidId(itemId)
           && isOwner(userId)
           && isValidShoppingItem(incoming(), userId, itemId)
+          && (incoming().get('giftId', null) == null
+            || claimSetChanged(userId, incoming().giftId))
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerifiedUser()
@@ -523,23 +695,29 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'recipientIds', 'collectionIds', 'categories', 'quantity',
               'isSharedGift', 'unitPrice', 'personalContribution', 'currency',
-              'manualEquivalentPrice', 'retailer', 'branch', 'url', 'photoUrl',
-              'notes', 'isJointPurchase', 'allocations', 'updatedAt'
+              'manualEquivalentPrice', 'manualEquivalentCurrency', 'retailer', 'branch', 'url', 'photoUrl',
+              'notes', 'isJointPurchase', 'allocations', 'recipientAllocations', 'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['purchased', 'purchasedAt', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['wrapped', 'updatedAt']) ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['archived', 'updatedAt'])
+            (incoming().diff(existing()).affectedKeys().hasOnly(['archived', 'updatedAt'])
+              && (existing().get('giftId', null) == null
+                || !exists(personalGiftPath(userId, existing().giftId))
+                || claimSetChanged(userId, existing().giftId)))
           );
         allow delete: if isVerifiedUser()
           && isValidId(userId)
           && isValidId(itemId)
           && isOwner(userId)
-          && existing().purchased == false;
+          && existing().purchased == false
+          && (existing().get('giftId', null) == null
+            || !exists(personalGiftPath(userId, existing().giftId))
+            || claimSetChanged(userId, existing().giftId));
       }
 
       match /budgets/{budgetId} {
         allow get: if isSignedIn() && isValidId(userId) && isValidId(budgetId) && isOwner(userId);
-        allow list: if isSignedIn() && isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isSignedIn() && isValidId(userId) && isOwner(userId);
         allow create: if isVerifiedUser()
           && isValidId(userId)
           && isValidId(budgetId)
@@ -564,7 +742,7 @@ service cloud.firestore {
 
       match /wishlists/{wishlistItemId} {
         allow get: if isSignedIn() && isValidId(userId) && isValidId(wishlistItemId) && isOwner(userId);
-        allow list: if isSignedIn() && isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isSignedIn() && isValidId(userId) && isOwner(userId);
         allow create: if isVerifiedUser()
           && isValidId(userId)
           && isValidId(wishlistItemId)
@@ -583,14 +761,14 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'description', 'photoUrl', 'url', 'suggestedPrice', 'currency',
-            'retailer', 'categories', 'quantity', 'notes', 'archived', 'updatedAt'
+            'retailer', 'categories', 'quantity', 'notes', 'sharedWith', 'archived', 'updatedAt'
           ]);
         allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(wishlistItemId) && isOwner(userId);
       }
 
       match /notifications/{notificationId} {
         allow get: if isSignedIn() && isValidId(userId) && isValidId(notificationId) && isOwner(userId);
-        allow list: if isSignedIn() && isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isSignedIn() && isValidId(userId) && isOwner(userId);
         allow create: if isVerifiedUser()
           && isValidId(userId)
           && isValidId(notificationId)
@@ -611,148 +789,320 @@ service cloud.firestore {
     }
 
     // 5. Collaborative Gifting Circles (Surprise-Protected Foundations)
+    function circle(circleId) {
+      return get(/databases/$(database)/documents/circles/$(circleId)).data;
+    }
+
+    function membershipPath(circleId) {
+      return /databases/$(database)/documents/circles/$(circleId)/members/$(request.auth.uid);
+    }
+
+    function circleSubjectUid(data) {
+      let personId = data.get('subjectPersonId', null);
+      return data.get('subjectUserId', null) != null ? data.subjectUserId
+        : (personId == null ? null : get(/databases/$(database)/documents/users/$(data.createdByUid)/people/$(personId)).data.get('linkedUserId', null));
+    }
+
+    function validCircleSubject(data) {
+      let personId = data.get('subjectPersonId', null);
+      return (personId == null || (isValidId(personId)
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid)/people/$(personId))
+        && data.get('subjectUserId', null) == null))
+        && (circleSubjectUid(data) == null || circleSubjectUid(data) != request.auth.uid);
+    }
+
     function isCircleMemberNotSubject(circleId) {
-      let circleDoc = get(/databases/$(database)/documents/circles/$(circleId));
       return isSignedIn()
-        && circleDoc.data.subjectUserId != request.auth.uid
-        && exists(/databases/$(database)/documents/circles/$(circleId)/members/$(request.auth.uid));
+        && circleSubjectUid(circle(circleId)) != request.auth.uid
+        && circle(circleId).archived == false
+        && exists(membershipPath(circleId));
     }
 
     function isCircleCreator(circleId) {
-      let circleDoc = get(/databases/$(database)/documents/circles/$(circleId));
       return isSignedIn()
-        && circleDoc.data.createdByUid == request.auth.uid
-        && circleDoc.data.subjectUserId != request.auth.uid;
+        && circle(circleId).createdByUid == request.auth.uid
+        && circleSubjectUid(circle(circleId)) != request.auth.uid;
+    }
+
+    function canSeeSharedGift(data) {
+      return data.get('subjectUserId', null) != request.auth.uid
+        && isValidUidList(data.recipientUserIds)
+        && !(request.auth.uid in data.recipientUserIds);
+    }
+
+    function canAccessGiftDiscussion(circleId, giftId, data) {
+      let gift = get(/databases/$(database)/documents/circles/$(circleId)/sharedGifts/$(giftId)).data;
+      return data.get('giftCreatedAt', null) == gift.createdAt && canSeeSharedGift(gift);
+    }
+
+    function canAccessDiscussion(circleId, data) {
+      let giftId = data.get('giftId', null);
+      return data.get('subjectUserId', null) != request.auth.uid
+        && (giftId == null || (isValidId(giftId) && canAccessGiftDiscussion(circleId, giftId, data)));
+    }
+
+    function circleAfter(circleId) {
+      return getAfter(/databases/$(database)/documents/circles/$(circleId)).data;
+    }
+
+    function acceptedCircleInvite(circleId, inviteId) {
+      let path = /databases/$(database)/documents/invitations/$(inviteId);
+      let old = get(path).data;
+      let next = getAfter(path).data;
+      return old.status == 'pending' && next.status == 'accepted'
+        && old.inviteType == 'circle' && old.circleId == circleId
+        && old.inviterId == circle(circleId).createdByUid
+        && old.inviteeEmail == request.auth.token.email
+        && next.acceptedByUid == request.auth.uid;
+    }
+
+    function giftPath(circleId, giftId) {
+      return /databases/$(database)/documents/circles/$(circleId)/sharedIdeas/$(giftId);
+    }
+
+    function canUseGift(circleId, giftId) {
+      let gift = get(giftPath(circleId, giftId)).data;
+      return isCircleMemberNotSubject(circleId) && canSeeSharedGift(gift)
+        && hasIdeaAudience(gift);
+    }
+
+    function canModerate(circleId) {
+      return isCircleCreator(circleId) || get(membershipPath(circleId)).data.role == 'adult_guardian';
+    }
+
+    match /circleLinks/{uid}/entries/{circleId} {
+      allow get, list: if isOwner(uid);
+      allow create: if isVerifiedUser()
+        && isValidId(uid) && isValidId(circleId)
+        && (request.auth.uid == uid || circleAfter(circleId).createdByUid == request.auth.uid)
+        && existsAfter(/databases/$(database)/documents/circles/$(circleId)/members/$(uid))
+        && incoming().keys().hasOnly(['circleId'])
+        && incoming().circleId == circleId;
+      allow delete: if isVerifiedUser() && (isOwner(uid) || isCircleCreator(circleId));
     }
 
     match /circles/{circleId} {
       allow get: if isSignedIn()
         && isValidId(circleId)
-        && resource.data.subjectUserId != request.auth.uid
-        && exists(/databases/$(database)/documents/circles/$(circleId)/members/$(request.auth.uid));
+        && (isCircleCreator(circleId) || isCircleMemberNotSubject(circleId));
       allow list: if false;
       allow create: if isVerifiedUser()
         && isValidId(circleId)
         && isValidGiftingCircle(incoming(), circleId)
+        && validCircleSubject(incoming())
+        && (incoming().get('subjectUserId', null) == null || isRegisteredUid(incoming().subjectUserId))
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser()
         && isValidId(circleId)
         && isValidGiftingCircle(incoming(), circleId)
         && existing().createdByUid == request.auth.uid
-        && existing().subjectUserId != request.auth.uid
+        && existing().get('subjectUserId', null) != request.auth.uid
         && incoming().id == existing().id
         && incoming().createdByUid == existing().createdByUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['subjectPersonName', 'archived', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['subjectPersonName', 'sharedReference', 'archived', 'updatedAt']);
       allow delete: if false;
 
       match /members/{memberId} {
-        allow get: if isSignedIn()
-          && isValidId(circleId)
-          && isValidId(memberId)
-          && isCircleMemberNotSubject(circleId);
-        allow list: if false;
+        allow get: if isValidId(memberId) && isCircleMemberNotSubject(circleId);
+        allow list: if isCircleMemberNotSubject(circleId);
         allow create: if isVerifiedUser()
-          && isValidId(circleId)
-          && isValidId(memberId)
+          && isValidId(circleId) && isValidId(memberId)
           && isValidCircleMember(incoming(), circleId, memberId)
-          && isCircleCreator(circleId)
-          && incoming().joinedAt == request.time;
-        allow update: if false;
+          && circleAfter(circleId).archived == false
+          && circleSubjectUid(circleAfter(circleId)) != memberId
+          && incoming().joinedAt == request.time
+          && (
+            (circleAfter(circleId).createdByUid == request.auth.uid
+              && ((incoming().role == 'creator') == (memberId == request.auth.uid))
+              && incoming().get('inviteId', null) == null)
+            || (request.auth.uid == memberId && incoming().role == 'collaborator'
+              && isValidId(incoming().get('inviteId', null))
+              && acceptedCircleInvite(circleId, incoming().inviteId))
+          );
+        allow update: if isVerifiedUser() && isCircleCreator(circleId)
+          && isCircleMemberNotSubject(circleId) && memberId != request.auth.uid
+          && incoming().role in ['collaborator', 'adult_guardian']
+          && existing().role in ['collaborator', 'adult_guardian']
+          && incoming().diff(existing()).affectedKeys().hasOnly(['role']);
         allow delete: if isVerifiedUser()
-          && isValidId(circleId)
-          && isValidId(memberId)
+          && isValidId(circleId) && isValidId(memberId)
           && (isCircleCreator(circleId) || request.auth.uid == memberId);
       }
 
-      match /sharedGifts/{giftId} {
-        allow get: if isSignedIn()
+      match /accessRequests/{uid} {
+        allow get: if isOwner(uid) || isCircleCreator(circleId);
+        allow list: if isCircleCreator(circleId);
+        allow create: if isVerifiedUser() && isOwner(uid) && isValidId(circleId)
+          && circle(circleId).archived == false
+          && circleSubjectUid(circle(circleId)) != uid
+          && incoming().keys().hasOnly(['uid', 'displayName', 'email', 'createdAt'])
+          && incoming().uid == uid
+          && incoming().displayName is string && incoming().displayName.size() <= 120
+          && incoming().email == request.auth.token.email
+          && incoming().createdAt == request.time;
+        allow delete: if isVerifiedUser() && (isOwner(uid) || isCircleCreator(circleId));
+      }
+
+      match /{giftCollection}/{giftId} {
+        function validGiftCollection() {
+          return giftCollection in ['sharedGifts', 'sharedIdeas'];
+        }
+        allow get: if validGiftCollection() && isValidId(circleId) && isValidId(giftId)
+          && isCircleMemberNotSubject(circleId) && canSeeSharedGift(existing())
+          && (giftCollection == 'sharedGifts' || hasIdeaAudience(existing()));
+        allow list: if isValidId(circleId) && isCircleMemberNotSubject(circleId)
+          && ((giftCollection == 'sharedIdeas' && (
+              (resource.data.audienceMode == 'circle' && isInAudienceGap(resource.data.audienceBounds))
+              || request.auth.uid in resource.data.viewerUids))
+            || (giftCollection == 'sharedGifts'
+              && resource.data.subjectUserId == circle(circleId).get('subjectUserId', null)
+              && resource.data.recipientUserIds == []));
+        allow create: if validGiftCollection() && isVerifiedUser()
           && isValidId(circleId)
           && isValidId(giftId)
-          && resource.data.subjectUserId != request.auth.uid
-          && !(request.auth.uid in resource.data.recipientUserIds)
-          && isCircleMemberNotSubject(circleId);
-        allow list: if isSignedIn()
-          && isValidId(circleId)
-          && request.auth.uid in resource.data.memberUids
-          && resource.data.subjectUserId != request.auth.uid
-          && !(request.auth.uid in resource.data.recipientUserIds);
-        allow create: if isVerifiedUser()
-          && isValidId(circleId)
-          && isValidId(giftId)
-          && isValidCircleSharedGift(incoming(), circleId, giftId)
           && isCircleMemberNotSubject(circleId)
+          && isValidCircleSharedGift(incoming(), circleId, giftId)
+          && incoming().authorUid == request.auth.uid
+          && incoming().subjectUserId == circle(circleId).get('subjectUserId', null)
+          && !(request.auth.uid in incoming().recipientUserIds)
+          && (circle(circleId).get('subjectPersonId', null) == null || incoming().recipientUserIds.size() <= 7)
+          && areRegisteredRecipients(incoming().recipientUserIds)
+          && validIdeaAudience(incoming(), giftCollection)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
-        allow update: if isVerifiedUser()
-          && isValidId(circleId)
-          && isValidId(giftId)
-          && isValidCircleSharedGift(incoming(), circleId, giftId)
-          && existing().subjectUserId != request.auth.uid
-          && !(request.auth.uid in existing().recipientUserIds)
-          && isCircleMemberNotSubject(circleId)
-          && incoming().id == existing().id
-          && incoming().circleId == existing().circleId
-          && incoming().authorUid == existing().authorUid
-          && incoming().subjectUserId == existing().subjectUserId
-          && incoming().createdAt == existing().createdAt
-          && incoming().updatedAt == request.time
-          && (
-            (existing().authorUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'description', 'photoUrl', 'url', 'suggestedPrice', 'currency',
-              'retailer', 'branch', 'notes', 'categories', 'quantity', 'isSharedGift', 'updatedAt'
-            ])) ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
-          );
-        allow delete: if isVerifiedUser()
-          && isValidId(circleId)
-          && isValidId(giftId)
+        allow update: if validGiftCollection() && isVerifiedUser()
           && existing().authorUid == request.auth.uid
-          && isCircleMemberNotSubject(circleId);
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'description', 'photoUrl', 'url', 'suggestedPrice', 'currency',
+            'retailer', 'branch', 'notes', 'categories', 'quantity', 'isSharedGift', 'viewerUids', 'updatedAt'
+          ])
+          && (!('viewerUids' in existing()) || 'viewerUids' in incoming())
+          && (giftCollection == 'sharedIdeas' && existing().get('audienceMode', null) != 'circle' || !('viewerUids' in incoming()))
+          && isValidId(circleId) && isValidId(giftId) && isCircleMemberNotSubject(circleId)
+          && canSeeSharedGift(existing()) && (giftCollection == 'sharedGifts' || hasIdeaAudience(existing()))
+          && incoming().updatedAt == request.time
+          && isValidCircleSharedGift(incoming(), circleId, giftId);
+
+        allow update: if giftCollection == 'sharedIdeas' && isVerifiedUser()
+          && existing().authorUid == request.auth.uid && 'viewerUids' in existing()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['recipientUserIds', 'viewerUids', 'audienceMode', 'audienceBounds', 'updatedAt'])
+          && isValidId(circleId) && isValidId(giftId) && isCircleMemberNotSubject(circleId)
+          && canSeeSharedGift(existing()) && hasIdeaAudience(existing())
+          && incoming().updatedAt == request.time && incoming().audienceMode == 'circle' && !('viewerUids' in incoming())
+          && incoming().recipientUserIds.toSet() == existing().recipientUserIds.toSet()
+          && incoming().recipientUserIds.size() == existing().recipientUserIds.size()
+          && validAudienceBounds(incoming().audienceBounds, incoming().recipientUserIds);
+
+        allow delete: if validGiftCollection() && isVerifiedUser()
+          && isValidId(circleId)
+          && isValidId(giftId)
+          && isCircleMemberNotSubject(circleId)
+          && canSeeSharedGift(existing())
+          && (giftCollection == 'sharedGifts' || hasIdeaAudience(existing()))
+          && existing().authorUid == request.auth.uid;
+
+        match /comments/{commentId} {
+          allow get, list: if giftCollection == 'sharedIdeas' && canUseGift(circleId, giftId)
+            && resource.data.giftCreatedAt == get(giftPath(circleId, giftId)).data.createdAt
+            && resource.data.moderatedRemoved == false;
+          allow create: if giftCollection == 'sharedIdeas' && isVerifiedUser() && isValidId(commentId) && canUseGift(circleId, giftId)
+            && isValidCircleDiscussion(incoming(), circleId, commentId)
+            && incoming().giftId == giftId
+            && incoming().giftCreatedAt == get(giftPath(circleId, giftId)).data.createdAt
+            && incoming().subjectUserId == circle(circleId).get('subjectUserId', null)
+            && incoming().authorUid == request.auth.uid
+            && incoming().moderatedRemoved == false && incoming().get('moderatedByUid', null) == null
+            && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+          allow update: if giftCollection == 'sharedIdeas' && isVerifiedUser() && canUseGift(circleId, giftId)
+            && existing().giftCreatedAt == get(giftPath(circleId, giftId)).data.createdAt
+            && existing().moderatedRemoved == false
+            && isValidCircleDiscussion(incoming(), circleId, commentId)
+            && incoming().moderatedRemoved == true && incoming().moderatedByUid == request.auth.uid
+            && incoming().updatedAt == request.time && canModerate(circleId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['moderatedRemoved', 'moderatedByUid', 'updatedAt']);
+        }
+
+        match /coordination/{stateId} {
+          function validState(data) {
+            return data.keys().hasOnly(['giftCreatedAt', 'claimantUid', 'joint', 'participants', 'updatedAt'])
+              && data.giftCreatedAt == get(giftPath(circleId, giftId)).data.createdAt
+              && isValidId(data.claimantUid) && data.joint is bool
+              && isValidUidList(data.participants) && data.claimantUid in data.participants
+              && data.updatedAt == request.time;
+          }
+          allow get: if giftCollection == 'sharedIdeas' && stateId == 'state' && canUseGift(circleId, giftId)
+            && (!exists(/databases/$(database)/documents/circles/$(circleId)/sharedIdeas/$(giftId)/coordination/state)
+              || existing().giftCreatedAt == get(giftPath(circleId, giftId)).data.createdAt);
+          allow create: if giftCollection == 'sharedIdeas' && stateId == 'state' && isVerifiedUser() && canUseGift(circleId, giftId)
+            && validState(incoming()) && incoming().claimantUid == request.auth.uid
+            && incoming().participants == [request.auth.uid];
+          allow update: if giftCollection == 'sharedIdeas' && stateId == 'state' && isVerifiedUser() && canUseGift(circleId, giftId)
+            && validState(incoming()) && existing().joint == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['participants', 'updatedAt'])
+            && incoming().participants.toSet().difference(existing().participants.toSet()).hasOnly([request.auth.uid])
+            && existing().participants.toSet().difference(incoming().participants.toSet()).hasOnly([request.auth.uid]);
+          allow delete: if giftCollection == 'sharedIdeas' && stateId == 'state' && isVerifiedUser() && canUseGift(circleId, giftId)
+            && (existing().claimantUid == request.auth.uid || isCircleCreator(circleId)
+              || get(giftPath(circleId, giftId)).data.authorUid == request.auth.uid)
+            && existing().giftCreatedAt == get(giftPath(circleId, giftId)).data.createdAt;
+        }
       }
 
       match /discussions/{commentId} {
-        allow get: if isSignedIn()
-          && isValidId(circleId)
+        allow get: if isValidId(circleId)
           && isValidId(commentId)
-          && resource.data.subjectUserId != request.auth.uid
-          && isCircleMemberNotSubject(circleId);
-        allow list: if isSignedIn()
-          && isValidId(circleId)
-          && request.auth.uid in resource.data.memberUids
-          && resource.data.subjectUserId != request.auth.uid;
+          && isCircleMemberNotSubject(circleId)
+          && existing().moderatedRemoved == false
+          && canAccessDiscussion(circleId, existing());
+        // A query cannot evaluate per-comment parent gift permissions.
+        allow list: if isValidId(circleId)
+          && isCircleMemberNotSubject(circleId)
+          && resource.data.subjectUserId == circle(circleId).get('subjectUserId', null)
+          && resource.data.giftId == null
+          && resource.data.moderatedRemoved == false;
         allow create: if isVerifiedUser()
           && isValidId(circleId)
           && isValidId(commentId)
+          && isCircleMemberNotSubject(circleId)
           && isValidCircleDiscussion(incoming(), circleId, commentId)
           && incoming().authorUid == request.auth.uid
+          && incoming().subjectUserId == circle(circleId).get('subjectUserId', null)
+          && canAccessDiscussion(circleId, incoming())
           && incoming().moderatedRemoved == false
-          && isCircleMemberNotSubject(circleId)
+          && incoming().get('moderatedByUid', null) == null
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerifiedUser()
           && isValidId(circleId)
           && isValidId(commentId)
-          && isValidCircleDiscussion(incoming(), circleId, commentId)
-          && existing().subjectUserId != request.auth.uid
           && isCircleMemberNotSubject(circleId)
-          && incoming().id == existing().id
-          && incoming().circleId == existing().circleId
-          && incoming().authorUid == existing().authorUid
-          && incoming().subjectUserId == existing().subjectUserId
-          && incoming().createdAt == existing().createdAt
+          && existing().moderatedRemoved == false
+          && canAccessDiscussion(circleId, existing())
+          && isValidCircleDiscussion(incoming(), circleId, commentId)
           && incoming().updatedAt == request.time
           && (
-            (existing().authorUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['body', 'updatedAt'])) ||
-            (get(/databases/$(database)/documents/circles/$(circleId)/members/$(request.auth.uid)).data.role == 'adult_guardian'
+            (existing().authorUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['body', 'updatedAt']))
+            || ((isCircleCreator(circleId) || get(membershipPath(circleId)).data.role == 'adult_guardian')
               && incoming().moderatedRemoved == true
               && incoming().moderatedByUid == request.auth.uid
               && incoming().diff(existing()).affectedKeys().hasOnly(['moderatedRemoved', 'moderatedByUid', 'updatedAt']))
           );
         allow delete: if false;
       }
+    }
+
+    match /wishlistShares/{ownerUid}/viewers/{viewerUid}/items/{itemId} {
+      allow get, list: if isOwner(ownerUid) || isOwner(viewerUid);
+      allow create, update: if isVerifiedUser() && isOwner(ownerUid) && ownerUid != viewerUid
+        && isValidId(itemId) && isRegisteredUid(viewerUid)
+        && isValidWishlistSuggestion(incoming(), ownerUid, itemId)
+        && !('sharedWith' in incoming())
+        && viewerUid in getAfter(/databases/$(database)/documents/users/$(ownerUid)/wishlists/$(itemId)).data.sharedWith
+        && incoming().updatedAt == request.time;
+      allow delete: if isVerifiedUser() && isOwner(ownerUid);
     }
 
     // 6. Registration & Circle Invitations (Registration invites never grant board access)
@@ -773,6 +1123,16 @@ service cloud.firestore {
         && isValidInvitation(incoming(), invitationId)
         && incoming().inviterId == request.auth.uid
         && incoming().status == 'pending'
+        && incoming().inviteeEmail is string && incoming().inviteeEmail.matches('[^[:space:]@]+@[^[:space:]@]+')
+        && incoming().inviteeEmail != request.auth.token.email
+        && incoming().get('acceptedByUid', null) == null
+        && (incoming().inviteType == 'register'
+          ? (isValidId(incoming().get('placeholderPersonId', null))
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)/people/$(incoming().placeholderPersonId)).data.profileType == 'placeholder')
+          : (
+          isValidId(incoming().get('circleId', null))
+          && isCircleCreator(incoming().circleId)
+        ))
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser()
@@ -787,9 +1147,12 @@ service cloud.firestore {
         && (
           (existing().inviterId == request.auth.uid && incoming().status == 'revoked' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
           (existing().inviteeEmail == request.auth.token.email
+            && existing().inviterId != request.auth.uid
             && existing().status == 'pending'
             && incoming().status in ['accepted', 'declined']
             && incoming().acceptedByUid == request.auth.uid
+            && (incoming().status != 'accepted' || existing().inviteType != 'circle'
+              || getAfter(/databases/$(database)/documents/circles/$(existing().circleId)/members/$(request.auth.uid)).data.inviteId == invitationId)
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedByUid', 'updatedAt']))
         );
       allow delete: if isVerifiedUser() && isValidId(invitationId) && existing().inviterId == request.auth.uid;

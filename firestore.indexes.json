@@ -1,0 +1,159 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "sharedIdeas",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "audienceMode",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "audienceBounds.p0",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "sharedIdeas",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "audienceMode",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "audienceBounds.p0",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "audienceBounds.p1",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "sharedIdeas",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "audienceMode",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "audienceBounds.p1",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "audienceBounds.p2",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "sharedIdeas",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "audienceMode",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "audienceBounds.p2",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "audienceBounds.p3",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "sharedIdeas",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "audienceMode",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "audienceBounds.p3",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "audienceBounds.p4",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "sharedIdeas",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "audienceMode",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "audienceBounds.p4",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "audienceBounds.p5",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "sharedIdeas",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "audienceMode",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "audienceBounds.p5",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "audienceBounds.p6",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "sharedIdeas",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "audienceMode",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "audienceBounds.p6",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "audienceBounds.p7",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "sharedIdeas",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "audienceMode",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "audienceBounds.p7",
+          "order": "ASCENDING"
+        }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}
