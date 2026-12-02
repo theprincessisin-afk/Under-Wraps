@@ -6,11 +6,12 @@ import { CURRENCIES, type AppTheme, type NotificationSettings } from '../types/d
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface SettingsModalProps {
+  onWishlist?: () => void;
   open: boolean;
   onClose: () => void;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onWishlist }) => {
   const { firebaseUser, profile, logout } = useApp();
   const [displayName, setDisplayName] = useState(profile?.displayName || '');
   const [birthday, setBirthday] = useState(profile?.birthday || '');
@@ -235,6 +236,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
         </form>
 
         <div className="px-6 pb-6 space-y-3 border-t border-[var(--uw-border)] pt-5">
+          {onWishlist && <button type="button" className="min-h-11 w-full rounded-xl border border-[var(--uw-border)] font-semibold" onClick={onWishlist}>My wishlist</button>}
           <PWAInstallButton variant="full" />
 
           <button

@@ -250,6 +250,31 @@ try {
   await ownerPage.getByText(deniedMerchant, { exact: true }).waitFor();
   console.log('PASS event reuse, budget, URL metadata, manual edit preservation and link-only fallback');
 
+  await ownerPage.getByRole('button', { name: 'People', exact: true }).click();
+  await ownerPage.getByText('Myself', { exact: true }).waitFor();
+  await ownerPage.getByRole('button', { name: 'Share my information', exact: true }).click();
+  await ownerPage.getByLabel('New family group').fill('Fictional household');
+  await ownerPage.getByRole('button', { name: 'Create group', exact: true }).click();
+  await ownerPage.getByRole('button', { name: 'Create family invitation link', exact: true }).waitFor();
+  await ownerPage.getByRole('button', { name: 'Save shared fields', exact: true }).click();
+  await ownerPage.getByText('Selected fields shared with this family group.', { exact: true }).waitFor();
+  await ownerPage.getByRole('button', { name: 'Create family invitation link', exact: true }).click();
+  const familyLink = await ownerPage.getByLabel('Invitation link', { exact: true }).inputValue();
+  await memberPage.goto(familyLink, { waitUntil: 'domcontentloaded' });
+  await memberPage.getByRole('button', { name: 'Send request', exact: true }).click();
+  await memberPage.getByText(/Request submitted/).waitFor();
+  const group = ownerPage.getByRole('combobox', { name: /Family group/ });
+  await group.selectOption('');
+  await group.selectOption({ label: 'Fictional household' });
+  await ownerPage.getByRole('button', { name: 'Approve viewer', exact: true }).click();
+  await ownerPage.getByText('Viewer access granted.', { exact: true }).waitFor();
+  await memberPage.getByRole('button', { name: 'Close', exact: true }).click();
+  await memberPage.getByRole('button', { name: 'Family groups and connections', exact: true }).click();
+  await memberPage.getByRole('combobox', { name: /Family group/ }).selectOption({ label: 'Fictional household' });
+  await memberPage.getByRole('heading', { name: 'Myself', exact: true }).waitFor();
+  assert.equal(await memberPage.getByText('Edit permitted fields', { exact: true }).count(), 0);
+  console.log('PASS Myself, shareable family invitation and viewer-only profile');
+
   await ownerPage.getByRole('button', { name: 'Settings', exact: true }).click();
   await ownerPage.getByRole('button', { name: 'Sign out', exact: true }).click();
   await ownerPage.getByRole('button', { name: 'Continue with Google', exact: true }).waitFor();

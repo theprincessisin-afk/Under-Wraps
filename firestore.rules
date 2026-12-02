@@ -124,7 +124,7 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'ownerId', 'name', 'profileType', 'onRadar', 'archived', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'id', 'ownerId', 'name', 'profileType', 'linkedUserId', 'email', 'birthday',
-          'relationship', 'avatarColor', 'avatarUrl', 'associatedAdultIds', 'circleId', 'registrationInviteId',
+          'relationship', 'avatarColor', 'avatarUrl', 'associatedAdultIds', 'circleId', 'registrationInviteId', 'connectionId',
           'referenceInfo', 'privateNotes', 'mergedIntoPersonId', 'onRadar', 'archived',
           'createdAt', 'updatedAt'
         ])
@@ -183,7 +183,7 @@ service cloud.firestore {
           'isInbox', 'recipientIds', 'recipientUserIds', 'collectionIds', 'categories',
           'suggestedPrice', 'productCategory', 'availability', 'currency', 'retailer', 'branch', 'notes', 'quantity',
           'isSharedGift', 'status', 'visibility', 'circleId', 'isWishlistItem',
-          'archived', 'carriedForwardFromId', 'createdAt', 'updatedAt'
+          'archived', 'carriedForwardFromId', 'planCircleId', 'createdAt', 'updatedAt'
         ])
         && data.id == giftId
         && data.ownerId == userId
@@ -215,6 +215,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'circleId', 128)
         && data.isWishlistItem is bool
         && data.archived is bool
+        && (data.get('planCircleId', null) == null || (!data.isInbox && isValidId(data.planCircleId)))
         && isValidOptionalString(data, 'carriedForwardFromId', 128)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -488,8 +489,9 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'inviterId', 'inviterName', 'inviteType', 'grantsBoardAccess',
           'inviteeEmail', 'placeholderPersonId', 'circleId', 'status',
-          'acceptedByUid', 'createdAt', 'updatedAt'
+          'acceptedByUid', 'expiryDays', 'createdAt', 'updatedAt'
         ])
+        && (!('expiryDays' in data) || data.expiryDays == 7)
         && data.id == invitationId
         && data.inviterId is string && data.inviterId.size() >= 1 && data.inviterId.size() <= 128
         && data.inviterName is string && data.inviterName.size() >= 1 && data.inviterName.size() <= 120
@@ -561,6 +563,12 @@ service cloud.firestore {
         ]);
       allow delete: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
 
+      match /connections/{peer} {
+        allow get, list: if isOwner(userId);
+        allow create: if isVerifiedUser() && incoming().keys().hasOnly(['id']) && isValidId(incoming().id)
+          && validConnectionEdge(userId, peer, incoming().id);
+      }
+
       match /people/{personId} {
         allow get: if isSignedIn() && isValidId(userId) && isValidId(personId) && isOwner(userId);
         allow list: if isSignedIn() && isValidId(userId) && isOwner(userId);
@@ -569,8 +577,12 @@ service cloud.firestore {
           && isValidId(personId)
           && isOwner(userId)
           && isValidPersonProfile(incoming(), userId, personId)
-          && incoming().get('linkedUserId', null) == null
+          && (incoming().get('linkedUserId', null) == null || (
+            personId == 'myself' && incoming().linkedUserId == userId && incoming().profileType == 'registered'
+          ))
+          && (personId != 'myself' || incoming().get('linkedUserId', null) == userId)
           && incoming().get('registrationInviteId', null) == null
+          && incoming().get('connectionId', null) == null
           && incoming().get('circleId', null) == null
           && incoming().get('mergedIntoPersonId', null) == null
           && incoming().createdAt == request.time
@@ -598,6 +610,16 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly(['profileType', 'linkedUserId', 'registrationInviteId', 'updatedAt'])
               && matchesAcceptedRegistration(userId, personId, incoming()))
           );
+        allow update: if isVerifiedUser() && isOwner(userId)
+          && existing().get('linkedUserId', null) == null && existing().archived == false
+          && incoming().linkedUserId == userId && incoming().profileType == 'registered'
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['profileType', 'linkedUserId', 'updatedAt']);
+        allow update: if isVerifiedUser() && isValidId(userId) && isValidId(personId)
+          && validConnectionBinding(userId, personId);
+        allow update: if isVerifiedUser() && isOwner(userId)
+          && isValidId(incoming().get('mergedIntoPersonId', null))
+          && reconcilePerson(userId, personId, incoming().mergedIntoPersonId);
         allow update: if isVerifiedUser() && !isOwner(userId)
           && isValidId(userId) && isValidId(personId) && canAcceptRegistrationLink(userId, personId);
         allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(personId) && isOwner(userId)
@@ -642,6 +664,8 @@ service cloud.firestore {
           && isValidId(giftId)
           && isOwner(userId)
           && isValidGiftIdea(incoming(), userId, giftId)
+          && (incoming().get('planCircleId', null) == null
+            || getAfter(/databases/$(database)/documents/circles/$(incoming().planCircleId)/sharedIdeas/$(giftId)).data.authorUid == request.auth.uid)
           && incoming().visibility == 'private'
           && incoming().get('circleId', null) == null
           && incoming().recipientUserIds.size() == 0
@@ -679,7 +703,8 @@ service cloud.firestore {
           && isOwner(userId)
           && isValidShoppingItem(incoming(), userId, itemId)
           && (incoming().get('giftId', null) == null
-            || claimSetChanged(userId, incoming().giftId))
+            || (claimSetChanged(userId, incoming().giftId)
+              && getAfter(personalGiftPath(userId, incoming().giftId)).data.get('planCircleId', null) == null))
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isVerifiedUser()
@@ -996,13 +1021,23 @@ service cloud.firestore {
           && incoming().recipientUserIds.size() == existing().recipientUserIds.size()
           && validAudienceBounds(incoming().audienceBounds, incoming().recipientUserIds);
 
+        allow update: if giftCollection == 'sharedIdeas' && isVerifiedUser()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['description','suggestedPrice','url','updatedAt'])
+          && canUseGift(circleId, giftId)
+          && incoming().updatedAt == request.time
+          && isValidOptionalString(incoming(), 'description', 2000)
+          && isValidOptionalString(incoming(), 'url', 2000)
+          && isValidOptionalNumber(incoming(), 'suggestedPrice', 0, 1000000);
+
         allow delete: if validGiftCollection() && isVerifiedUser()
           && isValidId(circleId)
           && isValidId(giftId)
           && isCircleMemberNotSubject(circleId)
           && canSeeSharedGift(existing())
           && (giftCollection == 'sharedGifts' || hasIdeaAudience(existing()))
-          && existing().authorUid == request.auth.uid;
+          && existing().authorUid == request.auth.uid
+          && existing().status == 'idea'
+          && !exists(/databases/$(database)/documents/circles/$(circleId)/sharedIdeas/$(giftId)/coordination/state);
 
         match /comments/{commentId} {
           allow get, list: if giftCollection == 'sharedIdeas' && canUseGift(circleId, giftId)
@@ -1094,6 +1129,169 @@ service cloud.firestore {
       }
     }
 
+    function reconcilePerson(uid, sourceId, targetId) {
+      let target = getAfter(connectionSource(uid, targetId)).data;
+      return sourceId != targetId && (sourceId != 'myself' || target.linkedUserId == uid) && existing().get('mergedIntoPersonId', null) == null
+        && target.get('mergedIntoPersonId', null) == null && target.archived == false && isValidId(target.get('linkedUserId', null))
+        && (existing().get('linkedUserId', null) == null || existing().linkedUserId == target.linkedUserId)
+        && incoming().linkedUserId == target.linkedUserId && incoming().profileType == 'registered'
+        && incoming().archived == true && incoming().onRadar == false && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['linkedUserId','mergedIntoPersonId','profileType','archived','onRadar','updatedAt']);
+    }
+    function validConnectionEdge(uid, peer, id) {
+      let before = get(connectionPath(id)).data;
+      let next = getAfter(connectionPath(id)).data;
+      return before.status == 'requested' && next.status == 'accepted' && request.auth.uid == next.issuer
+        && ((uid == next.issuer && peer == next.claimant) || (uid == next.claimant && peer == next.issuer));
+    }
+    function connectionPath(id) {
+      return /databases/$(database)/documents/connections/$(id);
+    }
+    function connectionSource(uid, id) {
+      return /databases/$(database)/documents/users/$(uid)/people/$(id);
+    }
+    function readyConnectionPerson(uid, id) {
+      let person = get(connectionSource(uid, id)).data;
+      return isValidId(id) && person.archived == false && person.get('linkedUserId', null) == null;
+    }
+    function connectionEdge(uid, peer) {
+      return /databases/$(database)/documents/users/$(uid)/connections/$(peer);
+    }
+    function validConnectionBinding(owner, personId) {
+      let id = incoming().get('connectionId', null);
+      let before = get(connectionPath(id)).data;
+      let after = getAfter(connectionPath(id)).data;
+      return isValidId(id) && before.status == 'requested' && after.status == 'accepted'
+        && request.auth.uid == after.issuer
+        && ((owner == after.issuer && personId == after.issuerPerson && incoming().linkedUserId == after.claimant)
+          || (owner == after.claimant && personId == after.claimantPerson && incoming().linkedUserId == after.issuer))
+        && existing().archived == false && existing().get('linkedUserId', null) == null
+        && incoming().profileType == 'registered' && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['profileType', 'linkedUserId', 'connectionId', 'updatedAt']);
+    }
+    match /connections/{id} {
+      allow get: if isVerifiedUser() && (existing().issuer == request.auth.uid || existing().get('claimant', null) == request.auth.uid
+        || (existing().status == 'pending' && existing().createdAt + duration.value(7, 'd') > request.time));
+      allow list: if isVerifiedUser() && (existing().issuer == request.auth.uid || existing().claimant == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidId(id) && incoming().keys().hasOnly(['issuer','issuerPerson','status','createdAt'])
+        && incoming().issuer == request.auth.uid && incoming().status == 'pending' && incoming().createdAt == request.time
+        && readyConnectionPerson(request.auth.uid, incoming().issuerPerson);
+      allow update: if isVerifiedUser() && existing().status == 'pending' && incoming().status == 'requested'
+        && existing().createdAt + duration.value(7, 'd') > request.time
+        && existing().issuer != request.auth.uid && incoming().claimant == request.auth.uid
+        && request.auth.token.email == incoming().claimantEmail
+        && isRegisteredUid(request.auth.uid)
+        && (incoming().claimantPerson == null || readyConnectionPerson(request.auth.uid, incoming().claimantPerson))
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status','claimant','claimantEmail','claimantPerson']);
+      allow update: if isVerifiedUser() && existing().issuer == request.auth.uid && existing().status == 'requested'
+        && incoming().status == 'accepted' && existing().createdAt + duration.value(7, 'd') > request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+        && getAfter(connectionSource(existing().issuer, existing().issuerPerson)).data.connectionId == id
+        && (existing().claimantPerson == null || getAfter(connectionSource(existing().claimant, existing().claimantPerson)).data.connectionId == id)
+        && getAfter(connectionEdge(existing().issuer, existing().claimant)).data.id == id
+        && getAfter(connectionEdge(existing().claimant, existing().issuer)).data.id == id;
+      allow update: if isVerifiedUser() && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+        && ((existing().issuer == request.auth.uid && existing().status in ['pending','requested'] && incoming().status == 'revoked')
+          || (existing().get('claimant', null) == request.auth.uid && existing().status == 'requested' && incoming().status == 'declined'));
+    }
+
+    function familyMember(groupId, uid) {
+      return /databases/$(database)/documents/families/$(groupId)/members/$(uid);
+    }
+    function familyRole(groupId) {
+      return get(familyMember(groupId, request.auth.uid)).data.role;
+    }
+    function familyRead(groupId) {
+      return isSignedIn() && exists(familyMember(groupId, request.auth.uid));
+    }
+    function familyOwner(groupId) {
+      return familyRead(groupId) && familyRole(groupId) == 'owner';
+    }
+    function familyFounder(groupId) {
+      return getAfter(/databases/$(database)/documents/families/$(groupId)).data.founder == request.auth.uid;
+    }
+    function sharedPersonSource(data) {
+      return get(/databases/$(database)/documents/users/$(data.publisher)/people/$(data.personId)).data;
+    }
+    function sharedPersonVisible(data) {
+      let source = sharedPersonSource(data);
+      return source.archived == false && (source.get('linkedUserId', null) == null || source.linkedUserId == data.publisher);
+    }
+    function validSharedFields(fields) {
+      return fields is map && fields.keys().hasOnly(['name', 'photoUrl', 'birthday', 'interests', 'sizes', 'preferences', 'existingPossessions'])
+        && isValidOptionalString(fields, 'name', 120) && isValidOptionalString(fields, 'photoUrl', 2000)
+        && isValidOptionalString(fields, 'birthday', 10) && isValidOptionalString(fields, 'interests', 4000)
+        && isValidOptionalString(fields, 'sizes', 4000) && isValidOptionalString(fields, 'preferences', 4000)
+        && isValidOptionalString(fields, 'existingPossessions', 4000);
+    }
+    match /familyLinks/{uid}/groups/{groupId} {
+      allow get, list: if isOwner(uid);
+      allow create: if isVerifiedUser() && (familyOwner(groupId) || isOwner(uid))
+        && existsAfter(familyMember(groupId, uid)) && incoming().keys().hasOnly(['groupId'])
+        && incoming().groupId == groupId;
+      allow delete: if isVerifiedUser() && (isOwner(uid) || familyOwner(groupId));
+    }
+    match /families/{groupId} {
+      allow get: if familyRead(groupId);
+      allow create: if isVerifiedUser() && isValidId(groupId) && incoming().keys().hasOnly(['founder', 'name'])
+        && incoming().founder == request.auth.uid && incoming().name is string
+        && incoming().name.size() > 0 && incoming().name.size() <= 120;
+      match /members/{uid} {
+        allow get, list: if familyRead(groupId);
+        allow create: if isVerifiedUser() && isValidId(uid) && incoming().keys().hasOnly(['role'])
+          && ((isOwner(uid) && familyFounder(groupId) && incoming().role == 'owner')
+            || (familyOwner(groupId) && incoming().role == 'viewer'
+              && exists(/databases/$(database)/documents/families/$(groupId)/requests/$(uid))));
+        allow update: if isVerifiedUser() && familyOwner(groupId)
+          && get(/databases/$(database)/documents/families/$(groupId)).data.founder != uid
+          && incoming().keys().hasOnly(['role']) && incoming().role in ['viewer', 'editor', 'owner'];
+        allow delete: if isVerifiedUser() && (familyOwner(groupId) || isOwner(uid))
+          && get(/databases/$(database)/documents/families/$(groupId)).data.founder != uid;
+      }
+      match /joinLinks/{token} {
+        allow create: if isVerifiedUser() && familyOwner(groupId) && isValidId(token)
+          && incoming().keys().hasOnly(['createdAt']) && incoming().createdAt == request.time;
+        allow delete: if isVerifiedUser() && familyOwner(groupId);
+      }
+      match /requests/{uid} {
+        allow get: if isOwner(uid) || familyOwner(groupId);
+        allow list: if familyOwner(groupId);
+        allow create: if isVerifiedUser() && isOwner(uid)
+          && incoming().keys().hasOnly(['token', 'email']) && incoming().email == request.auth.token.email
+          && isValidId(incoming().token)
+          && get(/databases/$(database)/documents/families/$(groupId)/joinLinks/$(incoming().token)).data.createdAt
+            + duration.value(7, 'd') > request.time;
+        allow delete: if isVerifiedUser() && (familyOwner(groupId) || isOwner(uid));
+      }
+      // These opaque keys let the app fetch each authorized projection independently.
+      match /profileCards/{cardId} {
+        allow get, list: if familyRead(groupId);
+        allow create: if isVerifiedUser() && familyRead(groupId) && isValidId(cardId)
+          && incoming().keys().hasOnly(['id']) && incoming().id == cardId
+          && getAfter(/databases/$(database)/documents/families/$(groupId)/sharedPeople/$(cardId)).data.publisher == request.auth.uid;
+        allow delete: if isVerifiedUser() && (familyOwner(groupId)
+          || get(/databases/$(database)/documents/families/$(groupId)/sharedPeople/$(cardId)).data.publisher == request.auth.uid);
+      }
+      match /sharedPeople/{cardId} {
+        allow get: if familyRead(groupId) && exists(familyMember(groupId, existing().publisher)) && sharedPersonVisible(existing());
+        allow create: if isVerifiedUser() && familyRead(groupId) && isValidId(cardId)
+          && incoming().keys().hasOnly(['publisher', 'personId', 'fields'])
+          && incoming().publisher == request.auth.uid && isValidId(incoming().personId)
+          && exists(/databases/$(database)/documents/users/$(request.auth.uid)/people/$(incoming().personId))
+          && validSharedFields(incoming().fields) && sharedPersonVisible(incoming())
+          && (familyRole(groupId) in ['editor', 'owner'] || sharedPersonSource(incoming()).get('linkedUserId', null) == request.auth.uid);
+        allow update: if isVerifiedUser() && familyRead(groupId) && exists(familyMember(groupId, existing().publisher)) && sharedPersonVisible(existing())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['fields']) && validSharedFields(incoming().fields)
+          && ((existing().publisher == request.auth.uid && (familyRole(groupId) in ['editor', 'owner']
+              || sharedPersonSource(existing()).get('linkedUserId', null) == request.auth.uid))
+            || (familyRole(groupId) in ['editor', 'owner']
+              && sharedPersonSource(existing()).profileType == 'dependant'
+              && sharedPersonSource(existing()).get('linkedUserId', null) == null
+              && incoming().fields.keys().hasOnly(existing().fields.keys())));
+        allow delete: if isVerifiedUser() && (familyOwner(groupId) || (familyRead(groupId) && existing().publisher == request.auth.uid));
+      }
+    }
+
     match /wishlistShares/{ownerUid}/viewers/{viewerUid}/items/{itemId} {
       allow get, list: if isOwner(ownerUid) || isOwner(viewerUid);
       allow create, update: if isVerifiedUser() && isOwner(ownerUid) && ownerUid != viewerUid
@@ -1149,6 +1347,7 @@ service cloud.firestore {
           (existing().inviteeEmail == request.auth.token.email
             && existing().inviterId != request.auth.uid
             && existing().status == 'pending'
+            && (!('expiryDays' in existing()) || existing().createdAt + duration.value(7, 'd') > request.time)
             && incoming().status in ['accepted', 'declined']
             && incoming().acceptedByUid == request.auth.uid
             && (incoming().status != 'accepted' || existing().inviteType != 'circle'

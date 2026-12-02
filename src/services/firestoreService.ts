@@ -1,3 +1,4 @@
+import { addSharedIdea, type Circle } from './collaboration';
 import {
   deleteDoc,
   doc,
@@ -53,8 +54,14 @@ export async function ensureUserProfile(user: User): Promise<void> {
   const ref = doc(db, 'users', uid);
   await runTransaction(db, async (transaction) => {
     requireCurrentAccount(uid);
-    const snapshot = await transaction.get(ref);
+    const myself = doc(db, 'users', uid, 'people', 'myself');
+    const [snapshot, selfSnapshot] = await Promise.all([transaction.get(ref), transaction.get(myself)]);
     const currentUser = requireCurrentAccount(uid);
+    if (!currentUser.emailVerified) return;
+    if (!selfSnapshot.exists()) transaction.set(myself, {
+      id: 'myself', ownerId: uid, linkedUserId: uid, name: 'Myself', profileType: 'registered',
+      onRadar: true, archived: false, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    });
     if (snapshot.exists()) return;
 
     transaction.set(ref, {
@@ -334,7 +341,7 @@ export interface GiftInput {
   claimOnCreation?: boolean;
 }
 
-export async function createGift(uid: string, input: GiftInput): Promise<string> {
+export async function createGift(uid: string, input: GiftInput, plan?: { circle: Circle; excluded: string[] }): Promise<string> {
   const giftId = makeId('gift');
   requireCurrentAccount(uid);
   const path = `users/${uid}/gifts/${giftId}`;
@@ -344,12 +351,14 @@ export async function createGift(uid: string, input: GiftInput): Promise<string>
       ? Math.min(FIELD_LIMITS.PRICE_MAX, Math.max(0, Number(input.suggestedPrice)))
       : null;
 
-  const shouldClaim = Boolean(input.claimOnCreation && !input.isInbox && input.recipientIds.length > 0);
+  if (input.isInbox && plan) throw new Error('Inbox ideas are private.');
+  const shouldClaim = Boolean(!plan && input.claimOnCreation && !input.isInbox && input.recipientIds.length > 0);
   try {
     const batch = writeBatch(db);
     const giftRef = doc(db, 'users', uid, 'gifts', giftId);
     batch.set(giftRef, {
       id: giftId,
+      ...(plan ? { planCircleId: plan.circle.id } : {}),
       ownerId: uid,
       createdByUid: uid,
       name: input.name.trim().slice(0, FIELD_LIMITS.GIFT_NAME_MAX),
@@ -376,6 +385,11 @@ export async function createGift(uid: string, input: GiftInput): Promise<string>
       archived: false,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
+    });
+
+    if (plan) addSharedIdea(batch, uid, plan.circle, giftId, {
+      name: input.name, description: input.description ?? '', url: input.url,
+      suggestedPrice: cleanPrice, currency: input.currency, recipientIds: plan.excluded,
     });
 
     if (shouldClaim) {

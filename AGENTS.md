@@ -14,3 +14,5 @@ Use Node.js 24 and Bun. Run the app from the existing checkout. Cloud tasks are 
 - Keep browser metadata lookup optional and local to the pasted URL. Preserve manual edits. Treat prices and currencies as a pair, keep unknown values unknown, and allow immediate link-only inbox capture.
 - Prefer existing components, semantic labels and keyboard behavior. Test small-screen layout with real browser controls. Avoid paid APIs, background functions and billing changes for household use.
 - Run the documented checks before opening or updating a PR. Report what remains untested. A PR does not authorize merging, cloud configuration changes or deployment.
+
+For identity changes, start with [People First compatibility and rollback](docs/PEOPLE-MIGRATION.md). Keep family projection ACLs independent of planning ACLs. Never publish private contact addresses automatically or add a global email lookup. Distinguish the [retailer network evidence](docs/RETAILER-RETRIEVAL.md) from synthetic extraction fixtures.

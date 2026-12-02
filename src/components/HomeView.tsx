@@ -18,7 +18,7 @@ export type NavTab = 'home' | 'people' | 'ideas' | 'shopping' | 'events' | 'shar
 
 interface HomeViewProps {
   onNavigate: (tab: NavTab) => void;
-  onAddGift: (url?: string) => void;
+  onAddGift: (url?: string, idea?: string) => void;
 }
 
 function daysUntilMonthDay(dateStr?: string | null): number | null {
@@ -123,17 +123,22 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onAddGift }) => 
           </h1>
           <form className="space-y-2 pt-2" onSubmit={(event) => {
             event.preventDefault();
-            const link = productUrl(capture);
-            if (!link) { setCaptureError('Enter a valid HTTP or HTTPS product URL.'); return; }
+            const raw = capture.trim();
+            if (!raw) return;
+            const link = productUrl(raw);
+            if (!link && (/^https?:/i.test(raw) || /^www\./i.test(raw))) {
+              setCaptureError('Enter the complete HTTP or HTTPS link.');
+              return;
+            }
             setCapture('');
-            onAddGift(link);
+            onAddGift(link, link ? undefined : raw);
           }}>
             <label htmlFor="home-capture" className="block text-sm font-semibold">Capture a product link</label>
             <div className="flex flex-wrap gap-2">
-              <input id="home-capture" type="url" value={capture} maxLength={2000} required
+              <input id="home-capture" type="text" inputMode="url" value={capture} maxLength={2000} required
                 onChange={(event) => { setCapture(event.target.value); setCaptureError(''); }}
                 className="min-w-0 flex-1 rounded-xl border border-[var(--uw-border)] bg-[var(--uw-bg)] px-3 py-2 text-sm"
-                placeholder="Paste a product URL" />
+                placeholder="Paste a product link or type an idea" />
               <button className="min-h-11 rounded-xl bg-[var(--uw-primary)] px-4 py-2 text-sm font-semibold text-[var(--uw-primary-fg)]">Review and save</button>
             </div>
             {captureError && <p role="alert" className="text-sm">{captureError}</p>}

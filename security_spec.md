@@ -27,3 +27,11 @@ Household ideas use sorted recipient UID boundaries and strict range queries ove
 | Legacy `sharedGifts` and flat discussions | Unrestricted legacy gifts and general comments can be queried using the existing filters. Known-document reads enforce additional exclusions and, for linked comments, their parent generation. Their content is not automatically promoted to the new model. |
 
 Generation binding prevents a new gift at a reused ID from exposing comments or coordination belonging to the old gift. Newly approved members can query existing household ideas immediately. Legacy widening must keep the exact original recipient set. An expired audience entry or leftover discovery link never overrides live membership. The app watches the selected circle's membership and clears its screens when the server removes access. The server cannot revoke bytes an authorized client previously received.
+
+## People First boundaries
+
+Self adoption can only bind the caller's UID in their own workspace. A separate mutual connection must start with an opaque expiring token, a verified claimant and issuer confirmation. Only the selected profiles' link fields can change in the acceptance batch. Its reciprocal edges are private. Private emails do not form an account directory.
+
+Group joins require a recent link and owner approval. Viewer starts as the default, editors can change values already published for an unlinked dependant, and only owners can alter member roles. Group projections contain a field allowlist and omit withheld fields entirely. Loss of group membership closes future profile reads. Linking a dependant to an account closes earlier proxy publication. Family rules do not grant any access to plans, claims, discussions or finances.
+
+Reconciliation keeps the original record and its resolved UID to preserve old surprise exclusions. Published idea descriptions, links and suggested prices are editable by authorized collaborators. A present coordination record prevents deletion, even by the author.

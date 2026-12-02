@@ -2,7 +2,8 @@ import { FIELD_LIMITS } from './domain';
 
 export type SharingEntry =
   | { kind: 'invite' | 'request' | 'wishlist'; id: string }
-  | { kind: 'invitations' | 'circles' };
+  | { kind: 'personPlan' | 'openPlan'; id: string }
+  | { kind: 'invitations' | 'circles' | 'myWishlist' };
 
 function validId(value: string | null): value is string {
   return Boolean(value && value.length <= FIELD_LIMITS.ID_MAX && FIELD_LIMITS.ID_PATTERN.test(value));
