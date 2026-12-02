@@ -1,8 +1,9 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { collection, doc, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { auth, db, googleProvider } from '../lib/firebase';
 import { ensureUserProfile, updateUserProfile } from '../services/firestoreService';
+import { withShoppingStatuses } from '../types/domain';
 import type {
   AppTheme,
   EventCollection,
@@ -45,6 +46,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [gifts, setGifts] = useState<GiftIdea[]>([]);
   const [shoppingItems, setShoppingItems] = useState<ShoppingItem[]>([]);
 
+  const displayedGifts = useMemo(() => withShoppingStatuses(gifts, shoppingItems), [gifts, shoppingItems]);
   const theme: AppTheme = profile?.theme || 'christmas';
 
   useEffect(() => {
@@ -169,7 +171,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         dataError,
         people,
         collections,
-        gifts,
+        gifts: displayedGifts,
         shoppingItems,
         theme,
         signInWithGoogle,

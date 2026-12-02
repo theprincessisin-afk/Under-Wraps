@@ -9,6 +9,9 @@ import {
   serverTimestamp, setDoc, Timestamp, updateDoc, where, writeBatch,
 } from 'firebase/firestore';
 
+import { claimPersonalGift, releasePersonalClaim, setPersonalPurchase } from '../src/services/shoppingClaims';
+import { withShoppingStatuses, type GiftIdea, type ShoppingItem } from '../src/types/domain';
+
 const projectId = 'demo-under-wraps';
 let emulator: RulesTestEnvironment;
 const db = (uid: string, verified = true) => emulator.authenticatedContext(uid, {
@@ -59,6 +62,9 @@ async function seedCircle() {
   await emulator.withSecurityRulesDisabled(async (context) => {
     const admin = context.firestore();
     const batch = writeBatch(admin);
+    for (const uid of ['subject', 'recipient', ...Array.from({ length: 8 }, (_, i) => `extra${i}`)]) {
+      batch.set(doc(admin, 'users', uid), { uid, displayName: 'Test user', preferredCurrency: 'NZD', theme: 'christmas', ...times() });
+    }
     batch.set(doc(admin, circlePath), { ...circle, ...times() });
     for (const [uid, role] of Object.entries({
       owner: 'creator', reader: 'collaborator', recipient: 'collaborator',
@@ -151,7 +157,8 @@ test('personal idea, claim, purchase and removal batch transitions', async () =>
   await assertSucceeds(updateDoc(item, { purchased: true, purchasedAt: serverTimestamp(), updatedAt: serverTimestamp() }));
   await assertFails(deleteDoc(item));
   await assertSucceeds(updateDoc(item, { purchased: false, purchasedAt: null, updatedAt: serverTimestamp() }));
-  await assertSucceeds(deleteDoc(item));
+  await assertFails(deleteDoc(item));
+  await assertSucceeds(releasePersonalClaim(owner, 'owner', item.id, () => {}));
 });
 
 test('circle reads and queries stop after membership revocation despite stale memberUids', async () => {
@@ -253,4 +260,51 @@ test('creator, author, recipient and invitation identities cannot grant unintend
   for (const inviteType of ['register', 'circle']) {
     await assertFails(setDoc(doc(db('reader'), 'invitations/invite'), { ...invite, inviteType, circleId: 'c1', ...times() }));
   }
+});
+
+
+test('recipient identities must be distinct registered UIDs', async () => {
+  await seedCircle();
+  const owner = db('owner');
+  const ref = doc(owner, giftPath, 'new');
+  for (const recipientUserIds of [['recipient', 'Missing'], ['recipient', 'recipient '], ['recipient', 'RECIPIENT'],
+    ['recipient', 'recipient'], ['recipient', 'owner'], Array.from({ length: 9 }, (_, i) => `extra${i}`)]) {
+    await assertFails(setDoc(ref, { ...shared, id: 'new', recipientUserIds, ...times() }));
+  }
+  await assertSucceeds(setDoc(ref, { ...shared, id: 'new', recipientUserIds: Array.from({ length: 8 }, (_, i) => `extra${i}`), ...times() }));
+  for (const subjectUserId of ['subject ', 'unknown']) {
+    await assertFails(setDoc(doc(owner, 'circles/another'), { ...circle, id: 'another', subjectUserId, ...times() }));
+  }
+  await assertSucceeds(setDoc(doc(owner, 'circles/another'), { ...circle, id: 'another', ...times() }));
+});
+
+test('concurrent ordinary claims admit one entry and repeat claims keep status current', async () => {
+  const owner = db('owner');
+  const secondTab = db('owner');
+  const check = () => {};
+  const giftRef = doc(owner, 'users/owner/gifts/gift');
+  await setDoc(giftRef, { ...personalGift, ...times(), status: 'purchased' });
+  const attempts = await Promise.allSettled([
+    claimPersonalGift(owner, 'owner', 'gift', false, check),
+    claimPersonalGift(secondTab, 'owner', 'gift', false, check),
+  ]);
+  const first = attempts.find((result) => result.status === 'fulfilled');
+  assert.ok(first && first.status === 'fulfilled');
+  assert.equal(attempts.filter((result) => result.status === 'fulfilled').length, 1);
+  const [, repeat] = await Promise.all([
+    releasePersonalClaim(owner, 'owner', first.value, check),
+    claimPersonalGift(secondTab, 'owner', 'gift', true, check),
+  ]);
+  const status = async () => {
+    const rows = await getDocs(collection(owner, 'users/owner/shoppingItems'));
+    const gift = (await getDoc(giftRef)).data() as GiftIdea;
+    return withShoppingStatuses([gift], rows.docs.map((row) => row.data() as ShoppingItem))[0].status;
+  };
+  assert.equal(await status(), 'claimed');
+  await setPersonalPurchase(owner, 'owner', repeat, true, check);
+  const third = await claimPersonalGift(secondTab, 'owner', 'gift', true, check);
+  assert.equal(await status(), 'purchased');
+  await setPersonalPurchase(owner, 'owner', repeat, false, check);
+  await Promise.all([releasePersonalClaim(owner, 'owner', repeat, check), releasePersonalClaim(secondTab, 'owner', third, check)]);
+  assert.equal(await status(), 'idea');
 });

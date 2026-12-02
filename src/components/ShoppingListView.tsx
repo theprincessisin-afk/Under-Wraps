@@ -243,10 +243,6 @@ export const ShoppingListView: React.FC = () => {
     }
   };
 
-  const linkedClaimIds = (item: ShoppingItem) => item.giftId
-    ? shoppingItems.filter((row) => row.giftId === item.giftId).map((row) => row.id)
-    : [];
-
   const handleShoppingAction = async (operation: () => Promise<void>) => {
     setActionError(null);
     try {
@@ -263,7 +259,7 @@ export const ShoppingListView: React.FC = () => {
       return;
     }
     try {
-      await releaseShoppingClaim(firebaseUser.uid, item.id, linkedClaimIds(item));
+      await releaseShoppingClaim(firebaseUser.uid, item.id);
       setModalOpen(false);
     } catch {
       setModalError('Could not remove this item. Refresh the list and try again.');
@@ -489,7 +485,7 @@ export const ShoppingListView: React.FC = () => {
                             onClick={() =>
                               firebaseUser &&
                               void handleShoppingAction(() =>
-                                toggleShoppingPurchased(firebaseUser.uid, item.id, !item.purchased, linkedClaimIds(item)))
+                                toggleShoppingPurchased(firebaseUser.uid, item.id, !item.purchased))
                             }
                             className="min-w-[44px] min-h-[44px] -ml-2 flex items-center justify-center shrink-0"
                           >

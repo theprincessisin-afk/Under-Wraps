@@ -213,6 +213,19 @@ export function formatMoney(amount: number, currencyCode: string): string {
   return `${symbol}${amount.toFixed(2)}`;
 }
 
+export function withShoppingStatuses(gifts: GiftIdea[], items: ShoppingItem[]): GiftIdea[] {
+  const statuses = new Map<string, GiftStatus>();
+  for (const item of items) {
+    if (item.archived || !item.giftId || item.giftOwnerId !== item.ownerId) continue;
+    const key = `${item.ownerId}/${item.giftId}`;
+    if (item.purchased || !statuses.has(key)) statuses.set(key, item.purchased ? 'purchased' : 'claimed');
+  }
+  return gifts.map((gift) => ({
+    ...gift,
+    status: statuses.get(`${gift.ownerId}/${gift.id}`) ?? 'idea',
+  }));
+}
+
 type ItemPrice = Pick<ShoppingItem, 'personalContribution' | 'unitPrice' | 'quantity' | 'isSharedGift'>;
 
 export function computeShoppingItemTotal(item: ItemPrice): number | null {

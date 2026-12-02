@@ -7,10 +7,10 @@ import {
   updateDoc,
   writeBatch,
   type Timestamp,
-  type Transaction,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { claimPersonalGift, releasePersonalClaim, setPersonalPurchase } from './shoppingClaims';
 import {
   AVATAR_PALETTE,
   FIELD_LIMITS,
@@ -18,12 +18,10 @@ import {
   type AppTheme,
   type CollectionType,
   type EventCollection,
-  type GiftIdea,
   type NotificationSettings,
   type PersonProfile,
   type PersonProfileType,
   type PersonReferenceInfo,
-  type ShoppingItem,
 } from '../types/domain';
 
 const DEFAULT_NOTIFICATIONS: NotificationSettings = {
@@ -436,65 +434,8 @@ export async function deleteGift(uid: string, giftId: string): Promise<void> {
 }
 
 export async function claimGiftToShoppingList(uid: string, giftId: string, allowDuplicate = false): Promise<string> {
-  const shopId = makeId('shop');
   requireCurrentAccount(uid);
-  const path = `users/${uid}/shoppingItems/${shopId}`;
-  try {
-    await runTransaction(db, async (transaction) => {
-      const giftRef = doc(db, 'users', uid, 'gifts', giftId);
-      const giftSnapshot = await transaction.get(giftRef);
-      requireCurrentAccount(uid);
-      if (!giftSnapshot.exists()) throw new Error('This gift is no longer available.');
-      const gift = giftSnapshot.data() as GiftIdea;
-      if (gift.isInbox || gift.archived || gift.recipientIds.length === 0) {
-        throw new Error('Assign this gift to an active recipient before claiming it.');
-      }
-      if (gift.status !== 'idea' && !allowDuplicate) {
-        throw new Error('This gift is already on the shopping list.');
-      }
-      const shopRef = doc(db, 'users', uid, 'shoppingItems', shopId);
-      transaction.set(shopRef, {
-        id: shopId,
-        ownerId: uid,
-        giftId,
-        giftOwnerId: uid,
-        name: gift.name,
-        recipientIds: gift.recipientIds.slice(0, FIELD_LIMITS.RECIPIENTS_MAX),
-        collectionIds: gift.collectionIds.slice(0, FIELD_LIMITS.COLLECTIONS_MAX),
-        categories: gift.categories.slice(0, FIELD_LIMITS.CATEGORIES_MAX),
-        quantity: gift.isSharedGift ? 1 : gift.quantity,
-        isSharedGift: gift.isSharedGift,
-        unitPrice: gift.suggestedPrice ?? null,
-        personalContribution: null,
-        currency: gift.currency,
-        manualEquivalentPrice: null,
-        retailer: gift.retailer ?? null,
-        branch: gift.branch ?? null,
-        url: gift.url ?? null,
-        photoUrl: gift.photoUrl ?? null,
-        notes: gift.notes ?? null,
-        purchased: false,
-        wrapped: false,
-        isJointPurchase: false,
-        sourceWishlistRemoved: false,
-        allocations: [],
-        archived: false,
-        purchasedAt: null,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      if (gift.status === 'idea') {
-        transaction.update(giftRef, {
-          status: 'claimed',
-          updatedAt: serverTimestamp(),
-        });
-      }
-    });
-    return shopId;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, path);
-  }
+  return claimPersonalGift(db, uid, giftId, allowDuplicate, () => requireCurrentAccount(uid));
 }
 
 export interface ShoppingItemInput {
@@ -602,58 +543,9 @@ export async function updateShoppingItemOverrides(
   }
 }
 
-async function readLinkedGift(
-  transaction: Transaction,
-  uid: string,
-  item: ShoppingItem
-) {
-  if (!item.giftId || item.giftOwnerId !== uid) return null;
-  const snapshot = await transaction.get(doc(db, 'users', uid, 'gifts', item.giftId));
-  return snapshot.exists() ? snapshot.ref : null;
-}
-
-async function readOtherClaims(
-  transaction: Transaction,
-  uid: string,
-  item: ShoppingItem,
-  candidateItemIds: string[]
-): Promise<ShoppingItem[]> {
-  const otherClaims = await Promise.all(candidateItemIds
-    .filter((id) => id !== item.id)
-    .map((id) => transaction.get(doc(db, 'users', uid, 'shoppingItems', id))));
-  return otherClaims.flatMap((entry) => {
-    const row = entry.data() as ShoppingItem | undefined;
-    return row && !row.archived && row.giftId === item.giftId && row.giftOwnerId === uid ? [row] : [];
-  });
-}
-
-export async function toggleShoppingPurchased(
-  uid: string,
-  itemId: string,
-  purchased: boolean,
-  candidateItemIds: string[]
-): Promise<void> {
+export async function toggleShoppingPurchased(uid: string, itemId: string, purchased: boolean): Promise<void> {
   requireCurrentAccount(uid);
-  const itemRef = doc(db, 'users', uid, 'shoppingItems', itemId);
-  await runTransaction(db, async (transaction) => {
-    const snapshot = await transaction.get(itemRef);
-    if (!snapshot.exists()) throw new Error('This shopping item is no longer available.');
-    const item = snapshot.data() as ShoppingItem;
-    const giftRef = await readLinkedGift(transaction, uid, item);
-    const otherClaims = giftRef && !purchased ? await readOtherClaims(transaction, uid, item, candidateItemIds) : [];
-    requireCurrentAccount(uid);
-    transaction.update(itemRef, {
-      purchased,
-      purchasedAt: purchased ? serverTimestamp() : null,
-      updatedAt: serverTimestamp(),
-    });
-    if (giftRef) {
-      transaction.update(giftRef, {
-        status: purchased || otherClaims.some((row) => row.purchased) ? 'purchased' : 'claimed',
-        updatedAt: serverTimestamp(),
-      });
-    }
-  });
+  await setPersonalPurchase(db, uid, itemId, purchased, () => requireCurrentAccount(uid));
 }
 
 export async function toggleShoppingWrapped(uid: string, itemId: string, wrapped: boolean): Promise<void> {
@@ -664,29 +556,9 @@ export async function toggleShoppingWrapped(uid: string, itemId: string, wrapped
   });
 }
 
-export async function releaseShoppingClaim(
-  uid: string,
-  itemId: string,
-  candidateItemIds: string[]
-): Promise<void> {
+export async function releaseShoppingClaim(uid: string, itemId: string): Promise<void> {
   requireCurrentAccount(uid);
-  const itemRef = doc(db, 'users', uid, 'shoppingItems', itemId);
-  await runTransaction(db, async (transaction) => {
-    const snapshot = await transaction.get(itemRef);
-    if (!snapshot.exists()) return;
-    const item = snapshot.data() as ShoppingItem;
-    if (item.purchased) throw new Error('Uncheck purchased before removing this item.');
-    const giftRef = await readLinkedGift(transaction, uid, item);
-    const remaining = giftRef ? await readOtherClaims(transaction, uid, item, candidateItemIds) : [];
-    requireCurrentAccount(uid);
-    transaction.delete(itemRef);
-    if (giftRef) {
-      transaction.update(giftRef, {
-        status: remaining.some((row) => row.purchased) ? 'purchased' : remaining.length ? 'claimed' : 'idea',
-        updatedAt: serverTimestamp(),
-      });
-    }
-  });
+  await releasePersonalClaim(db, uid, itemId, () => requireCurrentAccount(uid));
 }
 
 export async function seedSampleFamilyData(uid: string, preferredCurrency = 'NZD'): Promise<void> {
