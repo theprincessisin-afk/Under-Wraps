@@ -1,0 +1,350 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Individual authenticated user account settings and profile (strictly private to owner).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 254 },
+        "photoUrl": { "type": "string", "maxLength": 2000 },
+        "birthday": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "preferredCurrency": { "type": "string", "minLength": 3, "maxLength": 3, "pattern": "^[A-Z]{3}$" },
+        "theme": { "type": "string", "enum": ["christmas", "everyday"] },
+        "notificationSettings": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "preferredCurrency", "theme", "createdAt", "updatedAt"]
+    },
+    "PersonProfile": {
+      "title": "PersonProfile",
+      "description": "A recipient or person on the user's permanent personal radar (registered link, dependant, or placeholder).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "profileType": { "type": "string", "enum": ["registered", "dependant", "placeholder"] },
+        "linkedUserId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 254 },
+        "birthday": { "type": "string", "maxLength": 10 },
+        "relationship": { "type": "string", "maxLength": 80 },
+        "avatarColor": { "type": "string", "maxLength": 32 },
+        "avatarUrl": { "type": "string", "maxLength": 2000 },
+        "associatedAdultIds": { "type": "array" },
+        "circleId": { "type": "string", "maxLength": 128 },
+        "referenceInfo": { "type": "object" },
+        "privateNotes": { "type": "string", "maxLength": 4000 },
+        "mergedIntoPersonId": { "type": "string", "maxLength": 128 },
+        "onRadar": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "profileType", "onRadar", "archived", "createdAt", "updatedAt"]
+    },
+    "EventCollection": {
+      "title": "EventCollection",
+      "description": "Optional event or occasion collection (Christmas, Birthdays, Father's Day, Secret Santa, etc.).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "type": { "type": "string", "enum": ["christmas", "birthday", "occasion", "secret_santa", "other"] },
+        "eventDate": { "type": "string", "maxLength": 10 },
+        "isRecurring": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "personIds": { "type": "array" },
+        "sharingGroupId": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "type", "isRecurring", "archived", "personIds", "createdAt", "updatedAt"]
+    },
+    "GiftIdea": {
+      "title": "GiftIdea",
+      "description": "A gift idea or suggestion on recipient boards or in the private Ideas inbox.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "photoUrl": { "type": "string", "maxLength": 2000 },
+        "url": { "type": "string", "maxLength": 2000 },
+        "isInbox": { "type": "boolean" },
+        "recipientIds": { "type": "array" },
+        "recipientUserIds": { "type": "array" },
+        "collectionIds": { "type": "array" },
+        "categories": { "type": "array" },
+        "suggestedPrice": { "type": "number" },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 3, "pattern": "^[A-Z]{3}$" },
+        "retailer": { "type": "string", "maxLength": 120 },
+        "branch": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "quantity": { "type": "number" },
+        "isSharedGift": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["idea", "claimed", "purchased"] },
+        "visibility": { "type": "string", "enum": ["private", "circle", "group"] },
+        "circleId": { "type": "string", "maxLength": 128 },
+        "isWishlistItem": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "carriedForwardFromId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "createdByUid", "name", "isInbox", "recipientIds", "recipientUserIds", "collectionIds", "categories", "currency", "quantity", "isSharedGift", "status", "visibility", "isWishlistItem", "archived", "createdAt", "updatedAt"]
+    },
+    "ShoppingItem": {
+      "title": "ShoppingItem",
+      "description": "Strictly private personal shopping list entry with independent overrides for price, retailer, link, purchased, and wrapped status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "giftId": { "type": "string", "maxLength": 128 },
+        "giftOwnerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "recipientIds": { "type": "array" },
+        "collectionIds": { "type": "array" },
+        "categories": { "type": "array" },
+        "quantity": { "type": "number" },
+        "isSharedGift": { "type": "boolean" },
+        "unitPrice": { "type": "number" },
+        "personalContribution": { "type": "number" },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 3, "pattern": "^[A-Z]{3}$" },
+        "manualEquivalentPrice": { "type": "number" },
+        "retailer": { "type": "string", "maxLength": 120 },
+        "branch": { "type": "string", "maxLength": 120 },
+        "url": { "type": "string", "maxLength": 2000 },
+        "photoUrl": { "type": "string", "maxLength": 2000 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "purchased": { "type": "boolean" },
+        "wrapped": { "type": "boolean" },
+        "isJointPurchase": { "type": "boolean" },
+        "sourceWishlistRemoved": { "type": "boolean" },
+        "allocations": { "type": "array" },
+        "archived": { "type": "boolean" },
+        "purchasedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "recipientIds", "collectionIds", "categories", "quantity", "isSharedGift", "currency", "purchased", "wrapped", "isJointPurchase", "sourceWishlistRemoved", "archived", "createdAt", "updatedAt"]
+    },
+    "BudgetEntry": {
+      "title": "BudgetEntry",
+      "description": "Private optional budget entry scoped to collection, individual, or recipient group.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scope": { "type": "string", "enum": ["collection", "person", "group"] },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 3, "pattern": "^[A-Z]{3}$" },
+        "collectionId": { "type": "string", "maxLength": 128 },
+        "personId": { "type": "string", "maxLength": 128 },
+        "groupPersonIds": { "type": "array" },
+        "label": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "scope", "amount", "currency", "createdAt", "updatedAt"]
+    },
+    "WishlistSuggestion": {
+      "title": "WishlistSuggestion",
+      "description": "User's own wishlist suggestion visible to owner without claim, purchaser, or discussion data.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "photoUrl": { "type": "string", "maxLength": 2000 },
+        "url": { "type": "string", "maxLength": 2000 },
+        "suggestedPrice": { "type": "number" },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 3, "pattern": "^[A-Z]{3}$" },
+        "retailer": { "type": "string", "maxLength": 120 },
+        "categories": { "type": "array" },
+        "quantity": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "archived": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "categories", "currency", "quantity", "archived", "createdAt", "updatedAt"]
+    },
+    "UserNotification": {
+      "title": "UserNotification",
+      "description": "Discreet notification record owned by recipient of the alert.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["invitation", "access_request", "placeholder_registered", "joint_purchase", "wishlist_removed", "reply", "birthday"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "body": { "type": "string", "maxLength": 500 },
+        "read": { "type": "boolean" },
+        "actionUrl": { "type": "string", "maxLength": 500 },
+        "relatedGiftId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "type", "title", "body", "read", "createdAt"]
+    },
+    "GiftingCircle": {
+      "title": "GiftingCircle",
+      "description": "Recipient-specific collaborative gifting circle (strictly inaccessible to subjectUserId).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectPersonName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "subjectUserId": { "type": "string", "maxLength": 128 },
+        "subjectPersonId": { "type": "string", "maxLength": 128 },
+        "archived": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "createdByUid", "subjectPersonName", "archived", "createdAt", "updatedAt"]
+    },
+    "CircleMember": {
+      "title": "CircleMember",
+      "description": "Authorized member of a gifting circle (never the intended recipient).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "circleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["creator", "collaborator", "adult_guardian"] },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "circleId", "role", "joinedAt"]
+    },
+    "CircleSharedGift": {
+      "title": "CircleSharedGift",
+      "description": "Gift shared within a gifting circle; strictly blocked from intended recipients.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "circleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectUserId": { "type": "string", "maxLength": 128 },
+        "memberUids": { "type": "array" },
+        "recipientUserIds": { "type": "array" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "photoUrl": { "type": "string", "maxLength": 2000 },
+        "url": { "type": "string", "maxLength": 2000 },
+        "suggestedPrice": { "type": "number" },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 3, "pattern": "^[A-Z]{3}$" },
+        "retailer": { "type": "string", "maxLength": 120 },
+        "branch": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "categories": { "type": "array" },
+        "quantity": { "type": "number" },
+        "isSharedGift": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["idea", "claimed", "purchased"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "circleId", "authorUid", "subjectUserId", "memberUids", "recipientUserIds", "name", "categories", "currency", "quantity", "isSharedGift", "status", "createdAt", "updatedAt"]
+    },
+    "CircleDiscussion": {
+      "title": "CircleDiscussion",
+      "description": "Circle discussion comment hidden from recipient and subject to adult guardian moderation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "circleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "subjectUserId": { "type": "string", "maxLength": 128 },
+        "memberUids": { "type": "array" },
+        "giftId": { "type": "string", "maxLength": 128 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "moderatedRemoved": { "type": "boolean" },
+        "moderatedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "circleId", "authorUid", "authorName", "subjectUserId", "memberUids", "body", "moderatedRemoved", "createdAt", "updatedAt"]
+    },
+    "Invitation": {
+      "title": "Invitation",
+      "description": "Registration or circle invitation; registration invitations strictly enforce grantsBoardAccess = false.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "inviterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "inviterName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "inviteType": { "type": "string", "enum": ["register", "circle"] },
+        "grantsBoardAccess": { "type": "boolean" },
+        "inviteeEmail": { "type": "string", "maxLength": 254 },
+        "placeholderPersonId": { "type": "string", "maxLength": 128 },
+        "circleId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined", "revoked"] },
+        "acceptedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "inviterId", "inviterName", "inviteType", "grantsBoardAccess", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user account profile and preferences."
+    },
+    "/users/{userId}/people/{personId}": {
+      "schema": { "$ref": "#/entities/PersonProfile" },
+      "description": "Permanent personal radar people (registered links, dependants, placeholders)."
+    },
+    "/users/{userId}/collections/{collectionId}": {
+      "schema": { "$ref": "#/entities/EventCollection" },
+      "description": "Optional gifting event collections."
+    },
+    "/users/{userId}/gifts/{giftId}": {
+      "schema": { "$ref": "#/entities/GiftIdea" },
+      "description": "Gift ideas on recipient boards and private Ideas inbox."
+    },
+    "/users/{userId}/shoppingItems/{itemId}": {
+      "schema": { "$ref": "#/entities/ShoppingItem" },
+      "description": "Private personal shopping list entries and overrides."
+    },
+    "/users/{userId}/budgets/{budgetId}": {
+      "schema": { "$ref": "#/entities/BudgetEntry" },
+      "description": "Private personal budgets."
+    },
+    "/users/{userId}/wishlists/{wishlistItemId}": {
+      "schema": { "$ref": "#/entities/WishlistSuggestion" },
+      "description": "Owner wishlist suggestions (no claim or purchaser metadata)."
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "Discreet owner notifications."
+    },
+    "/circles/{circleId}": {
+      "schema": { "$ref": "#/entities/GiftingCircle" },
+      "description": "Collaborative recipient-specific gifting circles (subject excluded)."
+    },
+    "/circles/{circleId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/CircleMember" },
+      "description": "Membership registry for gifting circles."
+    },
+    "/circles/{circleId}/sharedGifts/{giftId}": {
+      "schema": { "$ref": "#/entities/CircleSharedGift" },
+      "description": "Circle-shared surprise gift ideas (subject excluded)."
+    },
+    "/circles/{circleId}/discussions/{commentId}": {
+      "schema": { "$ref": "#/entities/CircleDiscussion" },
+      "description": "Circle comments hidden from intended recipient."
+    },
+    "/invitations/{invitationId}": {
+      "schema": { "$ref": "#/entities/Invitation" },
+      "description": "Registration and circle invitations."
+    }
+  }
+}

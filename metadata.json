@@ -1,0 +1,8 @@
+{
+  "name": "Under Wraps",
+  "description": "A private, warm, year-round gifting organiser for friends and family. Plan thoughtful surprises, manage personal shopping lists, and stay organised across occasions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
