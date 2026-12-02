@@ -1,21 +1,20 @@
 import {
-  collection,
   deleteDoc,
   doc,
-  getDoc,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
   writeBatch,
   type Timestamp,
+  type Transaction,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   AVATAR_PALETTE,
   FIELD_LIMITS,
   makeId,
-  stripUndefined,
   type AppTheme,
   type CollectionType,
   type EventCollection,
@@ -25,7 +24,6 @@ import {
   type PersonProfileType,
   type PersonReferenceInfo,
   type ShoppingItem,
-  type UserProfile,
 } from '../types/domain';
 
 const DEFAULT_NOTIFICATIONS: NotificationSettings = {
@@ -45,31 +43,33 @@ function clampStr(val: string | null | undefined, max: number): string | null {
   return trimmed.slice(0, max);
 }
 
-export async function ensureUserProfile(user: User): Promise<UserProfile> {
-  const path = `users/${user.uid}`;
-  const ref = doc(db, 'users', user.uid);
-  try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      return snap.data() as UserProfile;
-    }
-    const newProfile = stripUndefined({
-      uid: user.uid,
-      displayName: (user.displayName || 'Friend').slice(0, FIELD_LIMITS.DISPLAY_NAME_MAX),
-      email: clampStr(user.email, FIELD_LIMITS.EMAIL_MAX),
-      photoUrl: clampStr(user.photoURL, FIELD_LIMITS.URL_MAX),
+function requireCurrentAccount(uid: string): User {
+  const user = auth.currentUser;
+  if (!user || user.uid !== uid) throw new Error('Your signed-in account has changed.');
+  return user;
+}
+
+export async function ensureUserProfile(user: User): Promise<void> {
+  const { uid } = user;
+  const ref = doc(db, 'users', uid);
+  await runTransaction(db, async (transaction) => {
+    requireCurrentAccount(uid);
+    const snapshot = await transaction.get(ref);
+    const currentUser = requireCurrentAccount(uid);
+    if (snapshot.exists()) return;
+
+    transaction.set(ref, {
+      uid,
+      displayName: (currentUser.displayName || 'Friend').trim().slice(0, FIELD_LIMITS.DISPLAY_NAME_MAX) || 'Friend',
+      email: clampStr(currentUser.email, FIELD_LIMITS.EMAIL_MAX),
+      photoUrl: clampStr(currentUser.photoURL, FIELD_LIMITS.URL_MAX),
       preferredCurrency: 'NZD',
-      theme: 'christmas' as AppTheme,
+      theme: 'christmas',
       notificationSettings: DEFAULT_NOTIFICATIONS,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    await setDoc(ref, newProfile);
-    const createdSnap = await getDoc(ref);
-    return createdSnap.data() as UserProfile;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, path);
-  }
+  });
 }
 
 export async function updateUserProfile(
@@ -82,6 +82,7 @@ export async function updateUserProfile(
     notificationSettings?: NotificationSettings;
   }
 ): Promise<void> {
+  requireCurrentAccount(uid);
   const path = `users/${uid}`;
   try {
     const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
@@ -106,6 +107,14 @@ export async function updateUserProfile(
   }
 }
 
+function cleanReferenceInfo(info: PersonReferenceInfo | null | undefined): PersonReferenceInfo {
+  const entries = Object.entries(info ?? {}).flatMap(([field, value]) => {
+    const clean = clampStr(value, FIELD_LIMITS.NOTES_MAX);
+    return clean === null ? [] : [[field, clean]];
+  });
+  return Object.fromEntries(entries);
+}
+
 export interface PersonInput {
   name: string;
   profileType: PersonProfileType;
@@ -121,6 +130,7 @@ export interface PersonInput {
 
 export async function createPerson(uid: string, input: PersonInput): Promise<string> {
   const personId = makeId('person');
+  requireCurrentAccount(uid);
   const path = `users/${uid}/people/${personId}`;
   try {
     const color =
@@ -136,7 +146,7 @@ export async function createPerson(uid: string, input: PersonInput): Promise<str
       relationship: clampStr(input.relationship, FIELD_LIMITS.RELATIONSHIP_MAX),
       avatarColor: color,
       associatedAdultIds: (input.associatedAdultIds || []).slice(0, 10),
-      referenceInfo: input.referenceInfo || {},
+      referenceInfo: cleanReferenceInfo(input.referenceInfo),
       privateNotes: clampStr(input.privateNotes, FIELD_LIMITS.NOTES_MAX),
       onRadar: input.onRadar ?? true,
       archived: false,
@@ -154,6 +164,7 @@ export async function updatePerson(
   personId: string,
   input: Partial<PersonInput>
 ): Promise<void> {
+  requireCurrentAccount(uid);
   const path = `users/${uid}/people/${personId}`;
   try {
     const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
@@ -164,7 +175,7 @@ export async function updatePerson(
     if (input.relationship !== undefined) payload.relationship = clampStr(input.relationship, FIELD_LIMITS.RELATIONSHIP_MAX);
     if (input.avatarColor !== undefined) payload.avatarColor = clampStr(input.avatarColor, 32);
     if (input.associatedAdultIds !== undefined) payload.associatedAdultIds = (input.associatedAdultIds || []).slice(0, 10);
-    if (input.referenceInfo !== undefined) payload.referenceInfo = input.referenceInfo || {};
+    if (input.referenceInfo !== undefined) payload.referenceInfo = cleanReferenceInfo(input.referenceInfo);
     if (input.privateNotes !== undefined) payload.privateNotes = clampStr(input.privateNotes, FIELD_LIMITS.NOTES_MAX);
     if (input.onRadar !== undefined) payload.onRadar = input.onRadar;
     await updateDoc(doc(db, 'users', uid, 'people', personId), payload);
@@ -174,6 +185,7 @@ export async function updatePerson(
 }
 
 export async function setPersonArchived(uid: string, personId: string, archived: boolean): Promise<void> {
+  requireCurrentAccount(uid);
   const path = `users/${uid}/people/${personId}`;
   try {
     await updateDoc(doc(db, 'users', uid, 'people', personId), {
@@ -186,6 +198,7 @@ export async function setPersonArchived(uid: string, personId: string, archived:
 }
 
 export async function deletePerson(uid: string, personId: string): Promise<void> {
+  requireCurrentAccount(uid);
   const path = `users/${uid}/people/${personId}`;
   try {
     await deleteDoc(doc(db, 'users', uid, 'people', personId));
@@ -205,6 +218,7 @@ export interface CollectionInput {
 
 export async function createCollection(uid: string, input: CollectionInput): Promise<string> {
   const collectionId = makeId('col');
+  requireCurrentAccount(uid);
   const path = `users/${uid}/collections/${collectionId}`;
   try {
     await setDoc(doc(db, 'users', uid, 'collections', collectionId), {
@@ -231,6 +245,7 @@ export async function updateCollection(
   collectionId: string,
   input: Partial<CollectionInput>
 ): Promise<void> {
+  requireCurrentAccount(uid);
   const path = `users/${uid}/collections/${collectionId}`;
   try {
     const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
@@ -247,6 +262,7 @@ export async function updateCollection(
 }
 
 export async function setCollectionArchived(uid: string, collectionId: string, archived: boolean): Promise<void> {
+  requireCurrentAccount(uid);
   const path = `users/${uid}/collections/${collectionId}`;
   try {
     await updateDoc(doc(db, 'users', uid, 'collections', collectionId), {
@@ -259,6 +275,7 @@ export async function setCollectionArchived(uid: string, collectionId: string, a
 }
 
 export async function deleteCollection(uid: string, collectionId: string): Promise<void> {
+  requireCurrentAccount(uid);
   const path = `users/${uid}/collections/${collectionId}`;
   try {
     await deleteDoc(doc(db, 'users', uid, 'collections', collectionId));
@@ -288,8 +305,9 @@ export interface GiftInput {
 
 export async function createGift(uid: string, input: GiftInput): Promise<string> {
   const giftId = makeId('gift');
+  requireCurrentAccount(uid);
   const path = `users/${uid}/gifts/${giftId}`;
-  const cleanQty = Math.min(FIELD_LIMITS.QUANTITY_MAX, Math.max(FIELD_LIMITS.QUANTITY_MIN, Math.round(input.quantity || 1)));
+  const cleanQty = input.isSharedGift ? 1 : Math.min(FIELD_LIMITS.QUANTITY_MAX, Math.max(FIELD_LIMITS.QUANTITY_MIN, Math.round(input.quantity || 1)));
   const cleanPrice =
     input.suggestedPrice !== undefined && input.suggestedPrice !== null && !Number.isNaN(input.suggestedPrice)
       ? Math.min(FIELD_LIMITS.PRICE_MAX, Math.max(0, Number(input.suggestedPrice)))
@@ -374,6 +392,7 @@ export async function updateGift(
   giftId: string,
   input: Partial<Omit<GiftInput, 'claimOnCreation'>>
 ): Promise<void> {
+  requireCurrentAccount(uid);
   const path = `users/${uid}/gifts/${giftId}`;
   try {
     const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
@@ -407,6 +426,7 @@ export async function updateGift(
 }
 
 export async function deleteGift(uid: string, giftId: string): Promise<void> {
+  requireCurrentAccount(uid);
   const path = `users/${uid}/gifts/${giftId}`;
   try {
     await deleteDoc(doc(db, 'users', uid, 'gifts', giftId));
@@ -415,51 +435,62 @@ export async function deleteGift(uid: string, giftId: string): Promise<void> {
   }
 }
 
-export async function claimGiftToShoppingList(uid: string, gift: GiftIdea): Promise<string> {
+export async function claimGiftToShoppingList(uid: string, giftId: string, allowDuplicate = false): Promise<string> {
   const shopId = makeId('shop');
+  requireCurrentAccount(uid);
   const path = `users/${uid}/shoppingItems/${shopId}`;
   try {
-    const batch = writeBatch(db);
-    const shopRef = doc(db, 'users', uid, 'shoppingItems', shopId);
-    batch.set(shopRef, {
-      id: shopId,
-      ownerId: uid,
-      giftId: gift.id,
-      giftOwnerId: gift.ownerId,
-      name: gift.name,
-      recipientIds: gift.recipientIds.slice(0, FIELD_LIMITS.RECIPIENTS_MAX),
-      collectionIds: gift.collectionIds.slice(0, FIELD_LIMITS.COLLECTIONS_MAX),
-      categories: gift.categories.slice(0, FIELD_LIMITS.CATEGORIES_MAX),
-      quantity: gift.quantity,
-      isSharedGift: gift.isSharedGift,
-      unitPrice: gift.suggestedPrice ?? null,
-      personalContribution: null,
-      currency: gift.currency,
-      manualEquivalentPrice: null,
-      retailer: gift.retailer ?? null,
-      branch: gift.branch ?? null,
-      url: gift.url ?? null,
-      photoUrl: gift.photoUrl ?? null,
-      notes: gift.notes ?? null,
-      purchased: false,
-      wrapped: false,
-      isJointPurchase: false,
-      sourceWishlistRemoved: false,
-      allocations: [],
-      archived: false,
-      purchasedAt: null,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    if (gift.status === 'idea') {
-      batch.update(doc(db, 'users', uid, 'gifts', gift.id), {
-        status: 'claimed',
+    await runTransaction(db, async (transaction) => {
+      const giftRef = doc(db, 'users', uid, 'gifts', giftId);
+      const giftSnapshot = await transaction.get(giftRef);
+      requireCurrentAccount(uid);
+      if (!giftSnapshot.exists()) throw new Error('This gift is no longer available.');
+      const gift = giftSnapshot.data() as GiftIdea;
+      if (gift.isInbox || gift.archived || gift.recipientIds.length === 0) {
+        throw new Error('Assign this gift to an active recipient before claiming it.');
+      }
+      if (gift.status !== 'idea' && !allowDuplicate) {
+        throw new Error('This gift is already on the shopping list.');
+      }
+      const shopRef = doc(db, 'users', uid, 'shoppingItems', shopId);
+      transaction.set(shopRef, {
+        id: shopId,
+        ownerId: uid,
+        giftId,
+        giftOwnerId: uid,
+        name: gift.name,
+        recipientIds: gift.recipientIds.slice(0, FIELD_LIMITS.RECIPIENTS_MAX),
+        collectionIds: gift.collectionIds.slice(0, FIELD_LIMITS.COLLECTIONS_MAX),
+        categories: gift.categories.slice(0, FIELD_LIMITS.CATEGORIES_MAX),
+        quantity: gift.isSharedGift ? 1 : gift.quantity,
+        isSharedGift: gift.isSharedGift,
+        unitPrice: gift.suggestedPrice ?? null,
+        personalContribution: null,
+        currency: gift.currency,
+        manualEquivalentPrice: null,
+        retailer: gift.retailer ?? null,
+        branch: gift.branch ?? null,
+        url: gift.url ?? null,
+        photoUrl: gift.photoUrl ?? null,
+        notes: gift.notes ?? null,
+        purchased: false,
+        wrapped: false,
+        isJointPurchase: false,
+        sourceWishlistRemoved: false,
+        allocations: [],
+        archived: false,
+        purchasedAt: null,
+        createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-    }
 
-    await batch.commit();
+      if (gift.status === 'idea') {
+        transaction.update(giftRef, {
+          status: 'claimed',
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
     return shopId;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
@@ -477,6 +508,7 @@ export interface ShoppingItemInput {
   personalContribution?: number | null;
   currency: string;
   manualEquivalentPrice?: number | null;
+  manualEquivalentCurrency?: string | null;
   retailer?: string | null;
   branch?: string | null;
   url?: string | null;
@@ -486,6 +518,7 @@ export interface ShoppingItemInput {
 
 export async function createShoppingItem(uid: string, input: ShoppingItemInput): Promise<string> {
   const shopId = makeId('shop');
+  requireCurrentAccount(uid);
   const path = `users/${uid}/shoppingItems/${shopId}`;
   try {
     await setDoc(doc(db, 'users', uid, 'shoppingItems', shopId), {
@@ -497,12 +530,13 @@ export async function createShoppingItem(uid: string, input: ShoppingItemInput):
       recipientIds: input.recipientIds.slice(0, FIELD_LIMITS.RECIPIENTS_MAX),
       collectionIds: input.collectionIds.slice(0, FIELD_LIMITS.COLLECTIONS_MAX),
       categories: input.categories.slice(0, FIELD_LIMITS.CATEGORIES_MAX),
-      quantity: Math.min(FIELD_LIMITS.QUANTITY_MAX, Math.max(FIELD_LIMITS.QUANTITY_MIN, Math.round(input.quantity || 1))),
+      quantity: input.isSharedGift ? 1 : Math.min(FIELD_LIMITS.QUANTITY_MAX, Math.max(FIELD_LIMITS.QUANTITY_MIN, Math.round(input.quantity || 1))),
       isSharedGift: input.isSharedGift,
       unitPrice: input.unitPrice ?? null,
       personalContribution: input.personalContribution ?? null,
       currency: input.currency.toUpperCase().slice(0, 3),
       manualEquivalentPrice: input.manualEquivalentPrice ?? null,
+      manualEquivalentCurrency: input.manualEquivalentCurrency ?? null,
       retailer: clampStr(input.retailer, FIELD_LIMITS.RETAILER_MAX),
       branch: clampStr(input.branch, FIELD_LIMITS.BRANCH_MAX),
       url: clampStr(input.url, FIELD_LIMITS.URL_MAX),
@@ -529,6 +563,7 @@ export async function updateShoppingItemOverrides(
   itemId: string,
   updates: Partial<ShoppingItemInput>
 ): Promise<void> {
+  requireCurrentAccount(uid);
   const path = `users/${uid}/shoppingItems/${itemId}`;
   try {
     const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
@@ -554,6 +589,7 @@ export async function updateShoppingItemOverrides(
     }
     if (updates.currency !== undefined) payload.currency = updates.currency.toUpperCase().slice(0, 3);
     if (updates.manualEquivalentPrice !== undefined) payload.manualEquivalentPrice = updates.manualEquivalentPrice;
+    if (updates.manualEquivalentCurrency !== undefined) payload.manualEquivalentCurrency = updates.manualEquivalentCurrency;
     if (updates.retailer !== undefined) payload.retailer = clampStr(updates.retailer, FIELD_LIMITS.RETAILER_MAX);
     if (updates.branch !== undefined) payload.branch = clampStr(updates.branch, FIELD_LIMITS.BRANCH_MAX);
     if (updates.url !== undefined) payload.url = clampStr(updates.url, FIELD_LIMITS.URL_MAX);
@@ -566,73 +602,95 @@ export async function updateShoppingItemOverrides(
   }
 }
 
-export async function toggleShoppingPurchased(
+async function readLinkedGift(
+  transaction: Transaction,
+  uid: string,
+  item: ShoppingItem
+) {
+  if (!item.giftId || item.giftOwnerId !== uid) return null;
+  const snapshot = await transaction.get(doc(db, 'users', uid, 'gifts', item.giftId));
+  return snapshot.exists() ? snapshot.ref : null;
+}
+
+async function readOtherClaims(
+  transaction: Transaction,
   uid: string,
   item: ShoppingItem,
-  purchased: boolean
+  candidateItemIds: string[]
+): Promise<ShoppingItem[]> {
+  const otherClaims = await Promise.all(candidateItemIds
+    .filter((id) => id !== item.id)
+    .map((id) => transaction.get(doc(db, 'users', uid, 'shoppingItems', id))));
+  return otherClaims.flatMap((entry) => {
+    const row = entry.data() as ShoppingItem | undefined;
+    return row && !row.archived && row.giftId === item.giftId && row.giftOwnerId === uid ? [row] : [];
+  });
+}
+
+export async function toggleShoppingPurchased(
+  uid: string,
+  itemId: string,
+  purchased: boolean,
+  candidateItemIds: string[]
 ): Promise<void> {
-  const path = `users/${uid}/shoppingItems/${item.id}`;
-  try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'users', uid, 'shoppingItems', item.id), {
+  requireCurrentAccount(uid);
+  const itemRef = doc(db, 'users', uid, 'shoppingItems', itemId);
+  await runTransaction(db, async (transaction) => {
+    const snapshot = await transaction.get(itemRef);
+    if (!snapshot.exists()) throw new Error('This shopping item is no longer available.');
+    const item = snapshot.data() as ShoppingItem;
+    const giftRef = await readLinkedGift(transaction, uid, item);
+    const otherClaims = giftRef && !purchased ? await readOtherClaims(transaction, uid, item, candidateItemIds) : [];
+    requireCurrentAccount(uid);
+    transaction.update(itemRef, {
       purchased,
       purchasedAt: purchased ? serverTimestamp() : null,
       updatedAt: serverTimestamp(),
     });
-    if (item.giftId && item.giftOwnerId === uid) {
-      batch.update(doc(db, 'users', uid, 'gifts', item.giftId), {
-        status: purchased ? 'purchased' : 'claimed',
+    if (giftRef) {
+      transaction.update(giftRef, {
+        status: purchased || otherClaims.some((row) => row.purchased) ? 'purchased' : 'claimed',
         updatedAt: serverTimestamp(),
       });
     }
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+  });
 }
 
 export async function toggleShoppingWrapped(uid: string, itemId: string, wrapped: boolean): Promise<void> {
-  const path = `users/${uid}/shoppingItems/${itemId}`;
-  try {
-    await updateDoc(doc(db, 'users', uid, 'shoppingItems', itemId), {
-      wrapped,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+  requireCurrentAccount(uid);
+  await updateDoc(doc(db, 'users', uid, 'shoppingItems', itemId), {
+    wrapped,
+    updatedAt: serverTimestamp(),
+  });
 }
 
 export async function releaseShoppingClaim(
   uid: string,
-  item: ShoppingItem,
-  allShoppingItems: ShoppingItem[]
+  itemId: string,
+  candidateItemIds: string[]
 ): Promise<void> {
-  if (item.purchased) {
-    throw new Error('Purchased items are protected from deletion. Unmark purchased or archive instead.');
-  }
-  const path = `users/${uid}/shoppingItems/${item.id}`;
-  try {
-    const batch = writeBatch(db);
-    batch.delete(doc(db, 'users', uid, 'shoppingItems', item.id));
-    if (item.giftId && item.giftOwnerId === uid) {
-      const remainingForGift = allShoppingItems.filter(
-        (s) => s.id !== item.id && s.giftId === item.giftId && !s.archived
-      );
-      if (remainingForGift.length === 0) {
-        batch.update(doc(db, 'users', uid, 'gifts', item.giftId), {
-          status: 'idea',
-          updatedAt: serverTimestamp(),
-        });
-      }
+  requireCurrentAccount(uid);
+  const itemRef = doc(db, 'users', uid, 'shoppingItems', itemId);
+  await runTransaction(db, async (transaction) => {
+    const snapshot = await transaction.get(itemRef);
+    if (!snapshot.exists()) return;
+    const item = snapshot.data() as ShoppingItem;
+    if (item.purchased) throw new Error('Uncheck purchased before removing this item.');
+    const giftRef = await readLinkedGift(transaction, uid, item);
+    const remaining = giftRef ? await readOtherClaims(transaction, uid, item, candidateItemIds) : [];
+    requireCurrentAccount(uid);
+    transaction.delete(itemRef);
+    if (giftRef) {
+      transaction.update(giftRef, {
+        status: remaining.some((row) => row.purchased) ? 'purchased' : remaining.length ? 'claimed' : 'idea',
+        updatedAt: serverTimestamp(),
+      });
     }
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
-  }
+  });
 }
 
 export async function seedSampleFamilyData(uid: string, preferredCurrency = 'NZD'): Promise<void> {
+  requireCurrentAccount(uid);
   const path = `users/${uid}/seed`;
   try {
     const batch = writeBatch(db);
@@ -800,7 +858,7 @@ export async function seedSampleFamilyData(uid: string, preferredCurrency = 'NZD
       notes: 'Ask for gift receipt just in case.',
       quantity: 1,
       isSharedGift: false,
-      status: 'claimed',
+      status: 'purchased',
       visibility: 'private',
       isWishlistItem: false,
       archived: false,

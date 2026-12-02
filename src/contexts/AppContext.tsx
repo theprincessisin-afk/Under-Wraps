@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { collection, doc, onSnapshot, orderBy, query } from 'firebase/firestore';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth, db, googleProvider } from '../lib/firebase';
 import { ensureUserProfile, updateUserProfile } from '../services/firestoreService';
 import type {
   AppTheme,
@@ -18,6 +18,7 @@ interface AppContextValue {
   authReady: boolean;
   dataLoading: boolean;
   authError: string | null;
+  dataError: string | null;
   people: PersonProfile[];
   collections: EventCollection[];
   gifts: GiftIdea[];
@@ -36,6 +37,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [dataLoading, setDataLoading] = useState(false);
+  const [dataError, setDataError] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [people, setPeople] = useState<PersonProfile[]>([]);
@@ -54,89 +56,82 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [theme]);
 
   useEffect(() => {
-    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+    let endSession = () => {};
+    const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
+      endSession();
+      let active = true;
+      const listeners: Array<() => void> = [];
+      endSession = () => {
+        active = false;
+        listeners.forEach((unsubscribe) => unsubscribe());
+      };
+
       setFirebaseUser(user);
-      if (!user) {
+      setProfile(null);
+      setPeople([]);
+      setCollections([]);
+      setGifts([]);
+      setShoppingItems([]);
+      setDataError(null);
+      setDataLoading(Boolean(user));
+      setAuthReady(true);
+      if (!user) return;
+
+      const uid = user.uid;
+      const isCurrent = () => active && auth.currentUser?.uid === uid;
+      const fail = () => {
+        if (!isCurrent()) return;
+        endSession();
         setProfile(null);
         setPeople([]);
         setCollections([]);
         setGifts([]);
         setShoppingItems([]);
+        setDataError('Could not load your Under Wraps account. Refresh to try again.');
         setDataLoading(false);
-        setAuthReady(true);
-        return;
-      }
+      };
 
-      setDataLoading(true);
-      try {
-        const ensured = await ensureUserProfile(user);
-        setProfile(ensured);
-      } catch (err) {
-        console.error('Failed to ensure profile:', err);
-        setAuthError('Could not initialise your Under Wraps account. Please check your connection.');
-      } finally {
-        setAuthReady(true);
-      }
+      void ensureUserProfile(user).then(() => {
+        if (!isCurrent()) return;
+        const pending = new Set(['profile', 'people', 'collections', 'gifts', 'shoppingItems']);
+        const ready = (name: string) => {
+          pending.delete(name);
+          if (pending.size === 0) setDataLoading(false);
+        };
+
+        listeners.push(onSnapshot(doc(db, 'users', uid), { includeMetadataChanges: true }, (snap) => {
+          if (!isCurrent() || snap.metadata.fromCache) return;
+          if (!snap.exists()) {
+            fail();
+            return;
+          }
+          setProfile(snap.data() as UserProfile);
+          ready('profile');
+        }, fail));
+
+        const listen = <T,>(name: string, order: ReturnType<typeof orderBy>, setItems: (items: T[]) => void) => {
+          listeners.push(onSnapshot(query(collection(db, 'users', uid, name), order), {
+            includeMetadataChanges: true,
+          }, (snap) => {
+            if (!isCurrent()) return;
+            if (pending.has(name) && snap.metadata.fromCache) return;
+            setItems(snap.docs.map((entry) => entry.data() as T));
+            ready(name);
+          }, fail));
+        };
+
+        listen('people', orderBy('name', 'asc'), setPeople);
+        listen('collections', orderBy('createdAt', 'desc'), setCollections);
+        listen('gifts', orderBy('createdAt', 'desc'), setGifts);
+        listen('shoppingItems', orderBy('createdAt', 'desc'), setShoppingItems);
+      }).catch(fail);
     });
 
-    return () => unsubAuth();
-  }, []);
-
-  useEffect(() => {
-    if (!authReady || !firebaseUser) return;
-    const uid = firebaseUser.uid;
-
-    const unsubProfile = onSnapshot(
-      doc(db, 'users', uid),
-      (snap) => {
-        if (snap.exists()) {
-          setProfile(snap.data() as UserProfile);
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.GET, `users/${uid}`)
-    );
-
-    const unsubPeople = onSnapshot(
-      query(collection(db, 'users', uid, 'people'), orderBy('name', 'asc')),
-      (snap) => {
-        setPeople(snap.docs.map((d) => d.data() as PersonProfile));
-        setDataLoading(false);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/people`)
-    );
-
-    const unsubCollections = onSnapshot(
-      query(collection(db, 'users', uid, 'collections'), orderBy('createdAt', 'desc')),
-      (snap) => {
-        setCollections(snap.docs.map((d) => d.data() as EventCollection));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/collections`)
-    );
-
-    const unsubGifts = onSnapshot(
-      query(collection(db, 'users', uid, 'gifts'), orderBy('createdAt', 'desc')),
-      (snap) => {
-        setGifts(snap.docs.map((d) => d.data() as GiftIdea));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/gifts`)
-    );
-
-    const unsubShopping = onSnapshot(
-      query(collection(db, 'users', uid, 'shoppingItems'), orderBy('createdAt', 'desc')),
-      (snap) => {
-        setShoppingItems(snap.docs.map((d) => d.data() as ShoppingItem));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/shoppingItems`)
-    );
-
     return () => {
-      unsubProfile();
-      unsubPeople();
-      unsubCollections();
-      unsubGifts();
-      unsubShopping();
+      unsubscribeAuth();
+      endSession();
     };
-  }, [authReady, firebaseUser]);
+  }, []);
 
   const signInWithGoogle = async () => {
     setAuthError(null);
@@ -171,6 +166,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         authReady,
         dataLoading,
         authError,
+        dataError,
         people,
         collections,
         gifts,

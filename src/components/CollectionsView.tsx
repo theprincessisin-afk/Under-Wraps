@@ -44,6 +44,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({ onOpenGiftsFor
   const [isRecurring, setIsRecurring] = useState(true);
   const [personIds, setPersonIds] = useState<string[]>([]);
   const [notes, setNotes] = useState('');
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const activePeople = useMemo(() => people.filter((p) => !p.archived), [people]);
@@ -61,6 +62,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({ onOpenGiftsFor
     setIsRecurring(true);
     setPersonIds([]);
     setNotes('');
+    setSaveError(null);
     setFormOpen(true);
   };
 
@@ -72,6 +74,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({ onOpenGiftsFor
     setIsRecurring(col.isRecurring);
     setPersonIds(col.personIds);
     setNotes(col.notes || '');
+    setSaveError(null);
     setFormOpen(true);
   };
 
@@ -83,6 +86,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({ onOpenGiftsFor
     setIsRecurring(col.isRecurring);
     setPersonIds(col.personIds);
     setNotes(col.notes || '');
+    setSaveError(null);
     setFormOpen(true);
   };
 
@@ -93,6 +97,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({ onOpenGiftsFor
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!firebaseUser || !name.trim()) return;
+    setSaveError(null);
     setSaving(true);
     try {
       const payload = {
@@ -109,6 +114,8 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({ onOpenGiftsFor
         await createCollection(firebaseUser.uid, payload);
       }
       setFormOpen(false);
+    } catch {
+      setSaveError('Could not save this event. Check the values and try again.');
     } finally {
       setSaving(false);
     }
@@ -309,6 +316,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({ onOpenGiftsFor
             </div>
 
             <form onSubmit={(e) => void handleSave(e)} className="p-6 space-y-4">
+              {saveError && <p role="alert" className="text-sm text-[var(--uw-primary)]">{saveError}</p>}
               <div>
                 <label className="block text-sm font-semibold mb-1.5" htmlFor="col-name">
                   Event name *

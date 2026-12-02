@@ -1,0 +1,256 @@
+import { after, before, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import {
+  assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment,
+} from '@firebase/rules-unit-testing';
+import {
+  collection, deleteDoc, doc, getDoc, getDocs, orderBy, query,
+  serverTimestamp, setDoc, Timestamp, updateDoc, where, writeBatch,
+} from 'firebase/firestore';
+
+const projectId = 'demo-under-wraps';
+let emulator: RulesTestEnvironment;
+const db = (uid: string, verified = true) => emulator.authenticatedContext(uid, {
+  email: `${uid}@example.invalid`, email_verified: verified,
+}).firestore();
+const circlePath = 'circles/c1';
+const giftPath = `${circlePath}/sharedGifts`;
+const discussionPath = `${circlePath}/discussions`;
+const times = () => ({ createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+const circle = { id: 'c1', createdByUid: 'owner', subjectUserId: 'subject', subjectPersonName: 'Test subject', archived: false };
+const shared = {
+  id: 'gift', circleId: 'c1', authorUid: 'owner', subjectUserId: 'subject',
+  memberUids: ['owner', 'reader', 'recipient', 'subject', 'revoked'],
+  recipientUserIds: ['recipient'], name: 'Test gift', categories: [],
+  currency: 'NZD', quantity: 1, isSharedGift: false, status: 'idea',
+};
+const discussion = {
+  id: 'general', circleId: 'c1', authorUid: 'reader', authorName: 'Test name',
+  subjectUserId: 'subject', memberUids: shared.memberUids, giftId: null, body: 'Test comment', moderatedRemoved: false,
+};
+const person = {
+  id: 'p1', ownerId: 'owner', name: 'Test person', profileType: 'placeholder', onRadar: true, archived: false,
+};
+const personalGift = {
+  id: 'gift', ownerId: 'owner', createdByUid: 'owner', name: 'Test idea', isInbox: false,
+  recipientIds: ['p1'], recipientUserIds: [], collectionIds: [], categories: [], currency: 'NZD',
+  quantity: 1, isSharedGift: false, status: 'idea', visibility: 'private', isWishlistItem: false, archived: false,
+};
+const shopping = {
+  id: 'item', ownerId: 'owner', giftId: 'gift', giftOwnerId: 'owner', name: 'Test item',
+  recipientIds: ['p1'], collectionIds: [], categories: [], currency: 'NZD',
+  quantity: 1, isSharedGift: false, purchased: false, wrapped: false, isJointPurchase: false,
+  sourceWishlistRemoved: false, archived: false, purchasedAt: null, allocations: [],
+};
+
+before(async () => {
+  assert.match(process.env.FIRESTORE_EMULATOR_HOST ?? '', /^(127\.0\.0\.1|localhost):\d+$/,
+    'Run with a local Firestore emulator');
+  emulator = await initializeTestEnvironment({
+    projectId,
+    firestore: { rules: await readFile('firestore.rules', 'utf8') },
+  });
+});
+after(async () => { await emulator?.cleanup(); });
+beforeEach(async () => { await emulator.clearFirestore(); });
+
+async function seedCircle() {
+  await emulator.withSecurityRulesDisabled(async (context) => {
+    const admin = context.firestore();
+    const batch = writeBatch(admin);
+    batch.set(doc(admin, circlePath), { ...circle, ...times() });
+    for (const [uid, role] of Object.entries({
+      owner: 'creator', reader: 'collaborator', recipient: 'collaborator',
+      subject: 'collaborator', revoked: 'collaborator', guardian: 'adult_guardian',
+    })) {
+      batch.set(doc(admin, circlePath, 'members', uid), { uid, circleId: 'c1', role, joinedAt: serverTimestamp() });
+    }
+    batch.set(doc(admin, giftPath, 'gift'), { ...shared, ...times() });
+    batch.set(doc(admin, giftPath, 'open'), { ...shared, id: 'open', recipientUserIds: [], ...times() });
+    batch.set(doc(admin, discussionPath, 'general'), { ...discussion, ...times() });
+    batch.set(doc(admin, discussionPath, 'linked'), { ...discussion, id: 'linked', giftId: 'gift', giftCreatedAt: serverTimestamp(), ...times() });
+    await batch.commit();
+  });
+}
+
+const publicGiftQuery = (uid: string) => query(collection(db(uid), giftPath),
+  where('subjectUserId', '==', 'subject'), where('recipientUserIds', '==', []));
+const generalDiscussionQuery = (uid: string) => query(collection(db(uid), discussionPath),
+  where('subjectUserId', '==', 'subject'), where('giftId', '==', null), where('moderatedRemoved', '==', false));
+
+test('private ordered queries work for their path owner only', async () => {
+  const owner = db('owner');
+  await assertSucceeds(setDoc(doc(owner, 'users/owner/people/p1'), { ...person, ...times() }));
+  const owned = await assertSucceeds(getDocs(query(collection(owner, 'users/owner/people'), orderBy('name'))));
+  assert.equal(owned.size, 1);
+  for (const name of ['collections', 'gifts', 'shoppingItems', 'budgets', 'wishlists', 'notifications']) {
+    await assertSucceeds(getDocs(query(collection(owner, `users/owner/${name}`), orderBy('createdAt'))));
+    await assertFails(getDocs(collection(db('other'), `users/owner/${name}`)));
+  }
+  await assertFails(getDoc(doc(emulator.unauthenticatedContext().firestore(), 'users/owner/people/p1')));
+  await assertFails(getDoc(doc(db('other'), 'users/owner/people/p1')));
+});
+
+test('field validation rejects spoofing, deep invalid values, and forged timestamps', async () => {
+  const ref = doc(db('owner'), 'users/owner/people/p1');
+  for (const change of [
+    { ownerId: 'other' }, { isAdmin: true }, { linkedUserId: 'other' }, { createdAt: Timestamp.fromMillis(0) },
+    { associatedAdultIds: ['valid', 42] }, { referenceInfo: { interests: ['invalid'] } },
+  ]) {
+    await assertFails(setDoc(ref, { ...person, ...times(), ...change }));
+  }
+  await assertFails(setDoc(doc(db('owner'), 'users/owner/people/not.valid'), { ...person, id: 'not.valid', ...times() }));
+  await assertFails(setDoc(doc(db('owner'), 'users/owner/gifts/gift'), {
+    ...personalGift, isInbox: true, recipientIds: [], retailer: '  ', ...times(),
+  }));
+  await assertFails(setDoc(doc(db('owner', false), ref.path), { ...person, ...times() }));
+  await assertFails(setDoc(doc(db('owner'), 'users/owner/gifts/gift'), {
+    ...personalGift, ...times(), quantity: 1.5,
+  }));
+  await assertFails(setDoc(doc(db('owner'), 'users/owner/shoppingItems/item'), {
+    ...shopping, ...times(), giftOwnerId: 'other',
+  }));
+  await assertFails(setDoc(doc(db('owner'), 'users/owner/shoppingItems/item'), {
+    ...shopping, ...times(),
+  }));
+});
+
+test('valid profile settings and full-size reference lists fit the rules budget', async () => {
+  const owner = db('owner');
+  const profile = doc(owner, 'users/owner');
+  await assertSucceeds(setDoc(profile, {
+    uid: 'owner', displayName: 'Test owner', preferredCurrency: 'NZD', theme: 'christmas',
+    notificationSettings: { invitations: true, birthdays: false }, ...times(),
+  }));
+  await assertFails(updateDoc(profile, { notificationSettings: { birthdays: 'yes' }, updatedAt: serverTimestamp() }));
+  const event = doc(owner, 'users/owner/collections/test');
+  const personIds = Array.from({ length: 50 }, (_, i) => `person_${i}`);
+  await assertSucceeds(setDoc(event, {
+    id: 'test', ownerId: 'owner', name: 'Test event', type: 'other',
+    isRecurring: false, archived: false, personIds, ...times(),
+  }));
+  await assertFails(updateDoc(event, { personIds: [...personIds.slice(0, 49), 'embedded|separator'], updatedAt: serverTimestamp() }));
+  await assertFails(updateDoc(event, { personIds: [...personIds.slice(0, 49), 'a'.repeat(129)], updatedAt: serverTimestamp() }));
+});
+
+test('personal idea, claim, purchase and removal batch transitions', async () => {
+  const owner = db('owner');
+  const idea = doc(owner, 'users/owner/gifts/gift');
+  const item = doc(owner, 'users/owner/shoppingItems/item');
+  await assertSucceeds(setDoc(idea, { ...personalGift, ...times(), isInbox: true, recipientIds: [], retailer: 'Test source' }));
+  await assertSucceeds(updateDoc(idea, { isInbox: false, recipientIds: ['p1'], updatedAt: serverTimestamp() }));
+  const claim = writeBatch(owner);
+  claim.set(item, { ...shopping, ...times() });
+  claim.update(idea, { status: 'claimed', updatedAt: serverTimestamp() });
+  await assertSucceeds(claim.commit());
+  await assertSucceeds(updateDoc(item, {
+    personalContribution: 3, currency: 'USD', manualEquivalentPrice: 5, manualEquivalentCurrency: 'NZD',
+    updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(updateDoc(item, { purchased: true, purchasedAt: serverTimestamp(), updatedAt: serverTimestamp() }));
+  await assertFails(deleteDoc(item));
+  await assertSucceeds(updateDoc(item, { purchased: false, purchasedAt: null, updatedAt: serverTimestamp() }));
+  await assertSucceeds(deleteDoc(item));
+});
+
+test('circle reads and queries stop after membership revocation despite stale memberUids', async () => {
+  await seedCircle();
+  await assertSucceeds(getDoc(doc(db('revoked'), giftPath, 'gift')));
+  assert.equal((await assertSucceeds(getDocs(publicGiftQuery('revoked')))).size, 1);
+  assert.equal((await assertSucceeds(getDocs(generalDiscussionQuery('revoked')))).size, 1);
+  await assertSucceeds(deleteDoc(doc(db('owner'), circlePath, 'members', 'revoked')));
+  await assertFails(getDoc(doc(db('revoked'), giftPath, 'gift')));
+  await assertFails(getDocs(publicGiftQuery('revoked')));
+  await assertFails(getDoc(doc(db('revoked'), discussionPath, 'general')));
+  await assertFails(getDocs(generalDiscussionQuery('revoked')));
+});
+
+test('a placeholder circle can bootstrap, and archiving blocks member content', async () => {
+  const owner = db('owner');
+  const reader = db('reader');
+  const { subjectUserId: _, ...placeholderCircle } = circle;
+  await assertSucceeds(setDoc(doc(owner, circlePath), { ...placeholderCircle, ...times() }));
+  for (const [uid, role] of [['owner', 'creator'], ['reader', 'collaborator']]) {
+    await assertSucceeds(setDoc(doc(owner, circlePath, 'members', uid), {
+      uid, circleId: 'c1', role, joinedAt: serverTimestamp(),
+    }));
+  }
+  const gift = doc(owner, giftPath, 'gift');
+  await assertSucceeds(setDoc(gift, { ...shared, subjectUserId: null, recipientUserIds: [], ...times() }));
+  await assertSucceeds(getDocs(query(collection(reader, giftPath),
+    where('subjectUserId', '==', null), where('recipientUserIds', '==', []))));
+  await assertSucceeds(updateDoc(doc(owner, circlePath), { archived: true, updatedAt: serverTimestamp() }));
+  await assertFails(getDoc(doc(reader, gift.path)));
+  await assertFails(setDoc(doc(owner, circlePath, 'members', 'other'), {
+    uid: 'other', circleId: 'c1', role: 'collaborator', joinedAt: serverTimestamp(),
+  }));
+});
+
+test('subject and gift recipients cannot access protected gift data or linked discussions', async () => {
+  await seedCircle();
+  await assertFails(getDoc(doc(db('subject'), circlePath)));
+  await assertFails(getDocs(publicGiftQuery('subject')));
+  await assertFails(getDoc(doc(db('recipient'), giftPath, 'gift')));
+  await assertFails(getDoc(doc(db('recipient'), discussionPath, 'linked')));
+  await assertFails(getDocs(query(collection(db('reader'), discussionPath), where('giftId', '==', 'gift'))));
+  await assertSucceeds(getDoc(doc(db('reader'), discussionPath, 'linked')));
+  const parent = await getDoc(doc(db('reader'), giftPath, 'gift'));
+  const giftCreatedAt = parent.data()?.createdAt;
+  await assertSucceeds(setDoc(doc(db('reader'), discussionPath, 'allowed'), {
+    ...discussion, id: 'allowed', authorUid: 'reader', giftId: 'gift', giftCreatedAt, ...times(),
+  }));
+  await assertFails(setDoc(doc(db('recipient'), discussionPath, 'new'), {
+    ...discussion, id: 'new', authorUid: 'recipient', giftId: 'gift', giftCreatedAt, ...times(),
+  }));
+  await assertFails(setDoc(doc(db('reader'), discussionPath, 'new'), {
+    ...discussion, id: 'new', authorUid: 'reader', giftId: 'missing', giftCreatedAt, ...times(),
+  }));
+});
+
+test('deleting and recreating a parent gift does not publish its old comments', async () => {
+  await seedCircle();
+  await assertSucceeds(deleteDoc(doc(db('owner'), giftPath, 'gift')));
+  await assertSucceeds(setDoc(doc(db('owner'), giftPath, 'gift'), { ...shared, recipientUserIds: [], ...times() }));
+  await assertSucceeds(getDoc(doc(db('recipient'), giftPath, 'gift')));
+  await assertFails(getDoc(doc(db('recipient'), discussionPath, 'linked')));
+  await assertFails(getDoc(doc(db('reader'), discussionPath, 'linked')));
+});
+
+test('moderation hides content even from authors and prevents edits or restoration', async () => {
+  await seedCircle();
+  const ref = doc(db('guardian'), discussionPath, 'general');
+  const moderated = { moderatedRemoved: true, moderatedByUid: 'guardian', updatedAt: serverTimestamp() };
+  await assertFails(updateDoc(doc(db('reader'), ref.path), moderated));
+  await assertSucceeds(updateDoc(ref, moderated));
+  await assertFails(getDoc(ref));
+  await assertFails(getDoc(doc(db('reader'), ref.path)));
+  assert.equal((await assertSucceeds(getDocs(generalDiscussionQuery('reader')))).size, 0);
+  await assertFails(updateDoc(doc(db('reader'), ref.path), { body: 'New body', updatedAt: serverTimestamp() }));
+  await assertFails(updateDoc(ref, { moderatedRemoved: false, updatedAt: serverTimestamp() }));
+});
+
+test('creator, author, recipient and invitation identities cannot grant unintended privileges', async () => {
+  await seedCircle();
+  for (const [actor, uid, role] of [
+    ['reader', 'stranger', 'adult_guardian'], ['owner', 'stranger', 'creator'], ['owner', 'subject', 'collaborator'],
+  ]) {
+    await assertFails(setDoc(doc(db(actor), circlePath, 'members', uid), {
+      uid, circleId: 'c1', role, joinedAt: serverTimestamp(),
+    }));
+  }
+  await assertFails(setDoc(doc(db('reader'), giftPath, 'new'), { ...shared, id: 'new', ...times() }));
+  await assertFails(setDoc(doc(db('reader'), giftPath, 'new'), {
+    ...shared, id: 'new', authorUid: 'reader', subjectUserId: 'other', ...times(),
+  }));
+  await assertSucceeds(setDoc(doc(db('reader'), giftPath, 'new'), {
+    ...shared, id: 'new', authorUid: 'reader', ...times(),
+  }));
+  await assertFails(updateDoc(doc(db('owner'), giftPath, 'gift'), {
+    recipientUserIds: [], updatedAt: serverTimestamp(),
+  }));
+  const invite = { id: 'invite', inviterId: 'reader', inviterName: 'Test', status: 'pending', grantsBoardAccess: true };
+  for (const inviteType of ['register', 'circle']) {
+    await assertFails(setDoc(doc(db('reader'), 'invitations/invite'), { ...invite, inviteType, circleId: 'c1', ...times() }));
+  }
+});

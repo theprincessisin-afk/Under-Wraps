@@ -30,7 +30,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ 
 ];
 
 const AppShell: React.FC = () => {
-  const { firebaseUser, profile, authReady, dataLoading } = useApp();
+  const { firebaseUser, profile, authReady, dataLoading, dataError } = useApp();
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -152,7 +152,11 @@ const AppShell: React.FC = () => {
 
       {/* Main Workspace */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
-        {dataLoading ? (
+        {dataError ? (
+          <p role="alert" className="rounded-2xl border border-[var(--uw-border)] bg-[var(--uw-surface)] p-4">
+            {dataError}
+          </p>
+        ) : dataLoading ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {[1, 2, 3, 4].map((n) => (
               <div
@@ -239,11 +243,16 @@ const AppShell: React.FC = () => {
   );
 };
 
+function AccountShell() {
+  const { firebaseUser } = useApp();
+  return <AppShell key={firebaseUser?.uid ?? 'signed-out'} />;
+}
+
 export default function App() {
   return (
     <ErrorBoundary>
       <AppProvider>
-        <AppShell />
+        <AccountShell />
       </AppProvider>
     </ErrorBoundary>
   );

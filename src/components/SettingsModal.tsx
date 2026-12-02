@@ -59,6 +59,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
       });
       setFeedback('Settings saved.');
       setTimeout(() => setFeedback(null), 2500);
+    } catch {
+      setFeedback('Could not save settings. Please try again.');
     } finally {
       setSaving(false);
     }
@@ -70,6 +72,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
     try {
       await seedSampleFamilyData(firebaseUser.uid, currency);
       setFeedback('Sample fictional family, events, ideas, and shopping items added.');
+    } catch {
+      setFeedback('Could not add sample data. Please try again.');
     } finally {
       setSeeding(false);
     }

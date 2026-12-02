@@ -1,24 +1,27 @@
-# Under Wraps — Security Specification (Phase 0)
+# Under Wraps security specification
 
-## 1. Data Invariants
-1. **Default Deny**: Every document path not explicitly matched is denied for all reads and writes.
-2. **Verified Identity**: All authenticated mutations require `request.auth != null && request.auth.token.email_verified == true`.
-3. **Owner Isolation for Personal Radar & Shopping**: `/users/{userId}` and all subcollections (`people`, `collections`, `gifts`, `shoppingItems`, `budgets`, `wishlists`, `notifications`) are readable and writable strictly by `request.auth.uid == userId`. No blanket reads or cross-user `list` queries exist.
-4. **Surprise Protection (Recipient Exclusion)**: In `/circles/{circleId}` and subcollections (`sharedGifts`, `discussions`), any user whose `request.auth.uid` matches `subjectUserId` or appears in `recipientUserIds` is strictly denied read and write access at the database rule level.
-5. **Private Financial & Shopping Override Isolation**: Personal prices, contributions, retailer overrides, link overrides, wrapped flags, and budgets live strictly under `/users/{userId}/shoppingItems` and `/users/{userId}/budgets`, preventing collaborators or joint purchasers from reading another purchaser's financial details.
-6. **Invitation Safety**: An invitation with `inviteType == 'register'` MUST have `grantsBoardAccess == false`. Accepting an invitation does not grant access to any gift board.
-7. **Temporal & Structural Integrity**: Document IDs match `^[a-zA-Z0-9_\-]+$` (`<= 128` chars), `createdAt` equals `request.time` on creation and is immutable, `updatedAt` equals `request.time` on updates, and shadow/ghost fields are blocked via `hasOnly()`.
+## Personal data
 
-## 2. "Dirty Dozen" Adversarial Payloads (Must Return PERMISSION_DENIED)
-1. **Unauthenticated Read**: Anonymous request reading `/users/alice/gifts/gift1`.
-2. **Cross-User Shopping List Read**: Authenticated `bob` reading `/users/alice/shoppingItems/item1`.
-3. **Identity Spoofing on Create**: `bob` creating `/users/bob/gifts/g1` with `ownerId: "alice"`.
-4. **Ghost Field / Shadow Write**: `alice` creating `/users/alice/people/p1` with extra `isAdmin: true` field.
-5. **Unverified Email Mutation**: User with `email_verified: false` creating `/users/user1/gifts/g1`.
-6. **Recipient Surprise Leak**: Intended recipient `bob` (`uid == subjectUserId`) reading `/circles/c1/sharedGifts/sg1`.
-7. **Recipient List Scraping**: `bob` querying `/circles/c1/sharedGifts` where `bob` is in `recipientUserIds`.
-8. **Registration Invitation Privilege Escalation**: Creating `/invitations/inv1` with `inviteType: "register"` and `grantsBoardAccess: true`.
-9. **Client Timestamp Forgery**: Creating `/users/alice/gifts/g1` with a backdated `createdAt` instead of `serverTimestamp()`.
-10. **ID Poisoning**: Creating `/users/alice/people/bad$id..slash` with invalid path characters or >128 chars.
-11. **Inbox Source Bypass**: Creating an unassigned inbox gift (`isInbox: true`) with an empty `retailer` string.
-12. **Immutable Owner Tampering**: Updating `/users/alice/shoppingItems/s1` to change `ownerId` or `createdAt`.
+Firestore denies unmatched paths by default. The verified email claim is required for writes. The authenticated UID must match the account segment of every personal document path. A query under `/users/{uid}/people`, `collections`, `gifts`, `shoppingItems`, `budgets`, `wishlists`, or `notifications` uses that same path boundary and may order by a field without filtering on a document-supplied owner. Account collection and broad collection-group reads are denied.
+
+Document IDs, ownership and creation timestamps are checked on writes. Updates use an allowlist of affected fields and server timestamps. Private shopping links may identify a gift owned by that account. Private profile labels and relationship metadata never grant access. Only recognized fields and types are accepted in editable maps. Bounded reference and category lists validate every entry and reserve the pipe character as a separator. Shopping price overrides, contributions, flags and budgets stay inside the owner's account.
+
+## Circles and discussions
+
+A circle's subject is set by its parent document and cannot be changed by clients. Circle content requires a current membership document and an active circle. A user who is the circle's subject cannot read its content even if a legacy membership exists. Only the recorded creator can grant or revoke roles. A collaborator can leave by deleting their own membership. The creator can manage the roster and restore their own creator membership. Archived circles block content access and new memberships.
+
+A shared gift also excludes the document's subject and any UID in its immutable recipient list. An authorized author sets additional gift recipients when creating the gift. The parent circle defines the primary subject, so the author cannot override that exclusion. Gift authorship, gift scope and recipient exclusions cannot be reassigned through updates. Existing member arrays are metadata and have no permission-granting effect. Invitation acceptance never creates a membership.
+
+General discussions follow the circle boundary. Gift-linked comments additionally depend on the current visibility of the linked gift in that circle and match its immutable `createdAt` through `giftCreatedAt`. Deleting a gift, or later reusing its ID, does not expose old comments. The creator or an adult guardian with current content access can moderate. Removed comments cannot be fetched, listed, edited or restored by clients.
+
+## Query contracts
+
+| Collection | Client query contract |
+| --- | --- |
+| Personal subcollections | Query the collection under the authenticated UID. |
+| Shared gifts | An active, non-subject member can query with both `subjectUserId == circle.subjectUserId` and `recipientUserIds == []`. Use `get` with a known ID for gifts that specify excluded users. |
+| General discussions | Query with `subjectUserId == circle.subjectUserId`, `giftId == null` and `moderatedRemoved == false`. Store an explicit null gift ID on general comments intended for listing. |
+| Gift-linked discussions | Use a known comment ID with `get`. Broad lists cannot prove that every parent gift is visible to the caller. |
+| Invitations | Query by actual inviter UID or by the verified email claim as invitee. Registration invitations cannot grant board access. Only a circle creator can issue a circle invitation. |
+
+For circles without a registered subject, new shared documents record a null `subjectUserId`. Firestore rules evaluate possible query results rather than filtering inaccessible documents. Broad discovery for recipient-filtered gifts and gift-linked comments requires further data model work.

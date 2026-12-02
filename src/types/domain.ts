@@ -175,6 +175,7 @@ export interface ShoppingItem {
   personalContribution?: number | null;
   currency: string;
   manualEquivalentPrice?: number | null;
+  manualEquivalentCurrency?: string | null;
   retailer?: string | null;
   branch?: string | null;
   url?: string | null;
@@ -212,24 +213,51 @@ export function formatMoney(amount: number, currencyCode: string): string {
   return `${symbol}${amount.toFixed(2)}`;
 }
 
-export function computeShoppingItemTotal(item: ShoppingItem): number | null {
-  if (item.personalContribution !== undefined && item.personalContribution !== null) {
-    return item.personalContribution * item.quantity;
+type ItemPrice = Pick<ShoppingItem, 'personalContribution' | 'unitPrice' | 'quantity' | 'isSharedGift'>;
+
+export function computeShoppingItemTotal(item: ItemPrice): number | null {
+  if (item.personalContribution != null) {
+    return Number.isFinite(item.personalContribution) && item.personalContribution >= 0
+      ? item.personalContribution
+      : null;
   }
-  if (item.unitPrice !== undefined && item.unitPrice !== null) {
-    return item.unitPrice * item.quantity;
-  }
-  return null;
+  if (item.unitPrice == null || !Number.isFinite(item.unitPrice) || item.unitPrice < 0) return null;
+  const quantity = item.isSharedGift ? 1 : item.quantity;
+  return Number.isInteger(quantity) && quantity > 0 ? item.unitPrice * quantity : null;
 }
 
-export function stripUndefined<T extends Record<string, unknown>>(obj: T): T {
-  const result = {} as Record<string, unknown>;
-  for (const [k, v] of Object.entries(obj)) {
-    if (v !== undefined) {
-      result[k] = v;
+type ShoppingCost = ItemPrice & Pick<ShoppingItem,
+  'currency' | 'purchased' | 'manualEquivalentPrice' | 'manualEquivalentCurrency'
+>;
+
+export function getManualEquivalent(item: ShoppingCost, targetCurrency: string): number | null {
+  const amount = item.manualEquivalentPrice;
+  return item.currency !== targetCurrency && item.manualEquivalentCurrency === targetCurrency
+    && amount != null && Number.isFinite(amount) && amount >= 0 ? amount : null;
+}
+
+export function summarizeShoppingCosts(items: ShoppingCost[], preferredCurrency: string) {
+  const totals = new Map<string, {
+    purchased: number | null;
+    outstanding: number | null;
+    total: number | null;
+    unpricedCount: number;
+  }>();
+  for (const item of items) {
+    const equivalent = getManualEquivalent(item, preferredCurrency);
+    const currency = equivalent === null ? item.currency : preferredCurrency;
+    const amount = equivalent ?? computeShoppingItemTotal(item);
+    const stats = totals.get(currency) ?? { purchased: null, outstanding: null, total: null, unpricedCount: 0 };
+    if (amount === null) {
+      stats.unpricedCount += 1;
+    } else {
+      const bucket = item.purchased ? 'purchased' : 'outstanding';
+      stats[bucket] = (stats[bucket] ?? 0) + amount;
+      stats.total = (stats.total ?? 0) + amount;
     }
+    totals.set(currency, stats);
   }
-  return result as T;
+  return [...totals];
 }
 
 export function makeId(prefix: string): string {

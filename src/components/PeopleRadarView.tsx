@@ -74,6 +74,7 @@ export const PeopleRadarView: React.FC<PeopleRadarViewProps> = ({ onAddGiftForPe
   const [preferences, setPreferences] = useState('');
   const [existingPossessions, setExistingPossessions] = useState('');
   const [privateNotes, setPrivateNotes] = useState('');
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const openCreate = () => {
@@ -90,6 +91,7 @@ export const PeopleRadarView: React.FC<PeopleRadarViewProps> = ({ onAddGiftForPe
     setPreferences('');
     setExistingPossessions('');
     setPrivateNotes('');
+    setSaveError(null);
     setFormOpen(true);
   };
 
@@ -107,12 +109,14 @@ export const PeopleRadarView: React.FC<PeopleRadarViewProps> = ({ onAddGiftForPe
     setPreferences(p.referenceInfo?.preferences || '');
     setExistingPossessions(p.referenceInfo?.existingPossessions || '');
     setPrivateNotes(p.privateNotes || '');
+    setSaveError(null);
     setFormOpen(true);
   };
 
   const handleSavePerson = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!firebaseUser || !name.trim()) return;
+    setSaveError(null);
     setSaving(true);
     try {
       const payload = {
@@ -139,6 +143,8 @@ export const PeopleRadarView: React.FC<PeopleRadarViewProps> = ({ onAddGiftForPe
         setSelectedPersonId(newId);
       }
       setFormOpen(false);
+    } catch {
+      setSaveError('Could not save this person. Check the values and try again.');
     } finally {
       setSaving(false);
     }
@@ -521,6 +527,7 @@ export const PeopleRadarView: React.FC<PeopleRadarViewProps> = ({ onAddGiftForPe
             </div>
 
             <form onSubmit={(e) => void handleSavePerson(e)} className="p-6 space-y-4">
+              {saveError && <p role="alert" className="text-sm text-[var(--uw-primary)]">{saveError}</p>}
               <div>
                 <label className="block text-sm font-semibold mb-1.5" htmlFor="person-name">
                   Name *

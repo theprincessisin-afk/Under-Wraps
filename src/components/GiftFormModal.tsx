@@ -137,7 +137,7 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
     }
 
     const parsedPrice = suggestedPrice.trim() ? Number(suggestedPrice) : null;
-    if (parsedPrice !== null && (Number.isNaN(parsedPrice) || parsedPrice < 0)) {
+    if (parsedPrice !== null && (!Number.isFinite(parsedPrice) || parsedPrice < 0)) {
       setError('Please enter a valid price.');
       return;
     }
@@ -158,7 +158,7 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
         retailer: retailer || null,
         branch: branch || null,
         notes: notes || null,
-        quantity,
+        quantity: !isInbox && isSharedGift && recipientIds.length > 1 ? 1 : quantity,
         isSharedGift: !isInbox && recipientIds.length > 1 ? isSharedGift : false,
       };
 
@@ -391,7 +391,8 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
                 type="number"
                 min="1"
                 max="999"
-                value={quantity}
+                value={!isInbox && isSharedGift && recipientIds.length > 1 ? 1 : quantity}
+                disabled={!isInbox && isSharedGift && recipientIds.length > 1}
                 onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))}
                 className="w-full rounded-xl border border-[var(--uw-border)] bg-[var(--uw-bg)] px-3.5 py-2.5 text-sm tabular-nums"
               />
