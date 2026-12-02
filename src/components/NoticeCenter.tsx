@@ -1,14 +1,15 @@
 import { useState } from 'react';
 import { Bell } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
-import { listAccessRequests, listCircles, listInvitations } from '../services/collaboration';
+import { invitationState, listAccessRequests, listCircles, listInvitations } from '../services/collaboration';
+import { countFamilyRequests, listConnections } from '../services/peopleSharing';
 import type { SharingEntry } from '../types/sharingLinks';
 import { nextAnnualDate } from '../types/planning';
 
-export function NoticeCenter({ openSharing, openPeople }: { openSharing: (entry: SharingEntry) => void; openPeople: () => void }) {
+export function NoticeCenter({ openSharing, openPeople, openConnections }: { openSharing: (entry: SharingEntry) => void; openPeople: () => void; openConnections: () => void }) {
   const { firebaseUser, profile, people } = useApp();
   const [open, setOpen] = useState(false);
-  const [counts, setCounts] = useState<{ invites: number; requests: number; links: number } | null>(null);
+  const [counts, setCounts] = useState<{ invites: number; requests: number; links: number; connections: number; families: number } | null>(null);
   const [error, setError] = useState(false);
 
   const show = async () => {
@@ -20,17 +21,21 @@ export function NoticeCenter({ openSharing, openPeople }: { openSharing: (entry:
     setError(false);
     try {
       const settings = profile?.notificationSettings;
-      const [invites, circles] = await Promise.all([
+      const [invites, circles, connections, families] = await Promise.all([
         settings?.invitations !== false || settings?.placeholderRegistered !== false
           ? listInvitations(uid) : Promise.resolve({ sent: [], received: [] }),
         settings?.accessRequests !== false ? listCircles(uid) : Promise.resolve([]),
+        listConnections(),
+        countFamilyRequests().catch(() => 0),
       ]);
       const owned = await Promise.all(circles.filter((circle) => circle.createdByUid === uid)
         .map((circle) => listAccessRequests(uid, circle)));
       setCounts({
-        invites: settings?.invitations === false ? 0 : invites.received.filter((invite) => invite.status === 'pending').length,
+        invites: settings?.invitations === false ? 0 : invites.received.filter((invite) => invitationState(invite) === 'awaiting acceptance').length,
         links: settings?.placeholderRegistered === false ? 0 : invites.sent.filter((invite) => invite.inviteType === 'register'
           && invite.status === 'accepted' && people.some((person) => person.id === invite.placeholderPersonId && person.profileType === 'placeholder')).length,
+        families,
+        connections: connections.filter((link) => link.status === 'requested' && link.issuer === uid).length,
         requests: owned.reduce((total, circle) => total + circle.length, 0),
       });
     } catch { setError(true); }
@@ -63,10 +68,16 @@ export function NoticeCenter({ openSharing, openPeople }: { openSharing: (entry:
         {counts.links > 0 && <button type="button" className="block min-h-10 text-left underline" onClick={() => {
           setOpen(false); openSharing({ kind: 'invitations' });
         }}>Finish {counts.links} account {counts.links === 1 ? 'link' : 'links'}</button>}
+        {counts.connections > 0 && <button type="button" className="block min-h-10 text-left underline" onClick={() => {
+          setOpen(false); openConnections();
+        }}>Review {counts.connections} account requests</button>}
+        {counts.families > 0 && <button type="button" className="block min-h-10 text-left underline" onClick={() => {
+          setOpen(false); openConnections();
+        }}>Review {counts.families} family requests</button>}
         {birthdays > 0 && <button type="button" className="block min-h-10 text-left underline" onClick={() => {
           setOpen(false); openPeople();
         }}>{birthdays} {birthdays === 1 ? 'birthday' : 'birthdays'} this week</button>}
-        {!counts.invites && !counts.requests && !counts.links && !birthdays && <p>You’re up to date.</p>}
+        {!counts.invites && !counts.requests && !counts.links && !counts.connections && !counts.families && !birthdays && <p>You’re up to date.</p>}
       </>}
     </div>}
   </div>;

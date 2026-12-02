@@ -13,3 +13,11 @@ Under Wraps is a static React and Vite PWA using Firebase Auth and the Firestore
 | Product capture | The browser reads JSON-LD and Open Graph directly from readable public retailer pages. The parser is loaded on demand. A bounded request omits credentials and referrers, and it does not execute merchant JavaScript. A failed lookup still allows the original URL to be saved. |
 
 A circle view uses up to nine household-audience queries plus one legacy query, on demand. Firestore can bill a minimum read per query and additional rule-dependent reads. Avoid polling those queries and verify actual Spark usage before release. No current browser can erase information an authorized collaborator already received or copied.
+
+## People First additions
+
+Verified sign-in initializes the reserved Myself document idempotently. Self adoption and aliases preserve identity and historical paths. Mutually confirmed connections create reciprocal owner-readable edges in the same write as the approved link fields on the selected profiles.
+
+Families have their own membership role and separate published profile projections. Owner-controlled disclosure chooses individual fields. Reading a family record never authorizes a surprise plan. Group membership and publisher eligibility are checked on every projection read.
+
+A recipient-specific idea can atomically create a private companion and a shared planning copy. Shared claim coordination stays on the original circle boundary. The private pointer opens that plan and is not itself a grant or secondary claim.

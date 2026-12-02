@@ -570,3 +570,103 @@ test('widening a fixed audience preserves the recipient set and full-size covera
   const lastGap = circleAudienceFilters('reader').at(-1)!;
   assert.equal((await getDocs(query(collection(db('reader'), circlePath, 'sharedIdeas'), lastGap))).size, 1);
 });
+
+test('reciprocal connection requires a verified requester and preserves both private records', async () => {
+  const sender = db('owner');
+  const receiver = db('recipient');
+  const wrong = db('other');
+  const source = 'users/owner/people/p1', target = 'users/recipient/people/p2';
+  await setDoc(doc(sender, source), { ...person, privateNotes: 'Private sender note', ...times() });
+  await setDoc(doc(receiver, target), { ...person, id: 'p2', ownerId: 'recipient', privateNotes: 'Private receiver note', ...times() });
+  await setDoc(doc(receiver, 'users/recipient'), { uid: 'recipient', displayName: 'Test', preferredCurrency: 'NZD',
+    theme: 'christmas', ...times() });
+  const invite = 'connections/link';
+  await setDoc(doc(sender, invite), { issuer: 'owner', issuerPerson: 'p1', status: 'pending', createdAt: serverTimestamp() });
+  await assertFails(getDocs(collection(wrong, 'connections')));
+  const request = { claimant: 'recipient', claimantEmail: 'recipient@example.invalid', claimantPerson: 'p2', status: 'requested' };
+  await assertFails(updateDoc(doc(wrong, invite), request));
+  await assertSucceeds(updateDoc(doc(receiver, invite), request));
+  await assertFails(updateDoc(doc(sender, invite), { status: 'accepted' }));
+  const confirm = writeBatch(sender);
+  confirm.update(doc(sender, invite), { status: 'accepted' });
+  confirm.update(doc(sender, source), { linkedUserId: 'recipient', connectionId: 'link', profileType: 'registered', updatedAt: serverTimestamp() });
+  confirm.update(doc(sender, target), { linkedUserId: 'owner', connectionId: 'link', profileType: 'registered', updatedAt: serverTimestamp() });
+  confirm.set(doc(sender, 'users/owner/connections/recipient'), { id: 'link' });
+  confirm.set(doc(sender, 'users/recipient/connections/owner'), { id: 'link' });
+  await assertSucceeds(confirm.commit());
+  await assertSucceeds(getDoc(doc(receiver, 'users/recipient/connections/owner')));
+  await assertFails(getDoc(doc(sender, target)));
+  await assertFails(getDoc(doc(receiver, source)));
+  assert.equal((await getDoc(doc(receiver, target))).data()?.privateNotes, 'Private receiver note');
+});
+
+test('family sharing exposes only selected fields and gives no authority to viewers or editors', async () => {
+  const owner = db('owner'), partner = db('reader'), excluded = db('recipient');
+  const family = 'families/group';
+  const group = writeBatch(owner);
+  group.set(doc(owner, family), { founder: 'owner', name: 'Fictional family' });
+  group.set(doc(owner, family, 'members/owner'), { role: 'owner' });
+  group.set(doc(owner, 'familyLinks/owner/groups/group'), { groupId: 'group' });
+  await assertSucceeds(group.commit());
+  await setDoc(doc(owner, 'users/owner/people/p1'), { ...person, profileType: 'dependant', privateNotes: 'Never shared', ...times() });
+  await setDoc(doc(owner, family, 'joinLinks/token'), { createdAt: serverTimestamp() });
+  await assertFails(setDoc(doc(partner, family, 'requests/reader'), { token: 'token', email: 'owner@example.invalid' }));
+  await setDoc(doc(partner, family, 'requests/reader'), { token: 'token', email: 'reader@example.invalid' });
+  await assertFails(setDoc(doc(partner, family, 'members/reader'), { role: 'owner' }));
+  const accept = writeBatch(owner);
+  accept.set(doc(owner, family, 'members/reader'), { role: 'viewer' });
+  accept.set(doc(owner, 'familyLinks/reader/groups/group'), { groupId: 'group' });
+  accept.delete(doc(owner, family, 'requests/reader'));
+  await assertSucceeds(accept.commit());
+  const card = doc(owner, family, 'sharedPeople/card');
+  await assertFails(setDoc(card, { publisher: 'owner', personId: 'p1', fields: { name: 'Test', privateNotes: 'forbidden' } }));
+  await assertSucceeds(setDoc(card, { publisher: 'owner', personId: 'p1', fields: { name: 'Test' } }));
+  assert.deepEqual((await getDoc(doc(partner, card.path))).data()?.fields, { name: 'Test' });
+  await assertFails(getDoc(doc(excluded, card.path)));
+  await assertFails(getDoc(doc(partner, 'users/owner/people/p1')));
+  await assertFails(updateDoc(doc(partner, card.path), { fields: { name: 'Unauthorized' } }));
+  await updateDoc(doc(owner, family, 'members/reader'), { role: 'editor' });
+  await assertSucceeds(updateDoc(doc(partner, card.path), { fields: { name: 'Permitted edit' } }));
+  await assertFails(updateDoc(doc(partner, card.path), { fields: { name: 'Test', birthday: '2020-01-01' } }));
+  await assertFails(updateDoc(doc(partner, family, 'members/reader'), { role: 'owner' }));
+  await updateDoc(doc(owner, family, 'members/reader'), { role: 'owner' });
+  await assertSucceeds(updateDoc(doc(partner, card.path), { fields: { name: 'Joint owner' } }));
+  await assertFails(getDoc(doc(partner, circlePath)));
+  await deleteDoc(doc(owner, family, 'members/reader'));
+  await assertFails(getDoc(doc(partner, card.path)));
+});
+
+test('Myself adoption and duplicate aliases keep original notes and block arbitrary identity links', async () => {
+  const owner = db('owner');
+  const original = doc(owner, 'users/owner/people/myself');
+  const privatePerson = doc(owner, 'users/owner/people/p1');
+  await assertFails(setDoc(original, { ...person, id: 'myself', linkedUserId: 'reader', profileType: 'registered', ...times() }));
+  await assertSucceeds(setDoc(original, { ...person, id: 'myself', linkedUserId: 'owner', profileType: 'registered', ...times() }));
+  await setDoc(privatePerson, { ...person, privateNotes: 'Keep these notes', ...times() });
+  const batch = writeBatch(owner);
+  batch.update(privatePerson, { linkedUserId: 'owner', profileType: 'registered', updatedAt: serverTimestamp() });
+  batch.update(original, { mergedIntoPersonId: 'p1', archived: true, onRadar: false, updatedAt: serverTimestamp() });
+  await assertSucceeds(batch.commit());
+  assert.equal((await getDoc(privatePerson)).data()?.privateNotes, 'Keep these notes');
+  await assertFails(deleteDoc(original));
+});
+
+test('planning copies keep private notes separate and claimed ideas cannot be deleted', async () => {
+  const { circleAudienceBounds } = await import('../src/services/circleAudience');
+  await seedCircle();
+  const owner = db('owner'), reader = db('reader');
+  const gift = doc(owner, circlePath, 'sharedIdeas/planned');
+  const privateCopy = doc(owner, 'users/owner/gifts/planned');
+  const create = writeBatch(owner);
+  create.set(privateCopy, { ...personalGift, id: 'planned', planCircleId: 'c1', notes: 'Private', ...times() });
+  create.set(gift, { ...shared, id: 'planned', recipientUserIds: [], audienceMode: 'circle', audienceBounds: circleAudienceBounds([]), ...times() });
+  await assertSucceeds(create.commit());
+  await assertFails(getDoc(doc(reader, privateCopy.path)));
+  await assertSucceeds(updateDoc(doc(reader, gift.path), { description: 'Shared edit', suggestedPrice: 15, updatedAt: serverTimestamp() }));
+  await assertFails(updateDoc(doc(reader, gift.path), { recipientUserIds: ['owner'], updatedAt: serverTimestamp() }));
+  const stamp = (await getDoc(gift)).data()?.createdAt;
+  await assertSucceeds(setDoc(doc(reader, gift.path, 'coordination/state'), {
+    giftCreatedAt: stamp, claimantUid: 'reader', joint: false, participants: ['reader'], updatedAt: serverTimestamp(),
+  }));
+  await assertFails(deleteDoc(gift));
+});

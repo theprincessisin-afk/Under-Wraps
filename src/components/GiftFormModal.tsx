@@ -1,3 +1,4 @@
+import { listCircles, type Circle } from '../services/collaboration';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Inbox, ShoppingBag, Users, X } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
@@ -14,24 +15,30 @@ import type { ProductMetadata } from '../services/productMetadata';
 interface GiftFormModalProps {
   open: boolean;
   onClose: () => void;
+  onSharedPlan: (id: string) => void;
   editingGift?: GiftIdea | null;
   defaultPersonId?: string | null;
   defaultInbox?: boolean;
   defaultCollectionId?: string | null;
   captureUrl?: string;
+  captureIdea?: string;
 }
 
 export const GiftFormModal: React.FC<GiftFormModalProps> = ({
   open,
   onClose,
+  onSharedPlan,
   editingGift = null,
   defaultPersonId = null,
   defaultInbox = false,
   defaultCollectionId = null,
   captureUrl = '',
+  captureIdea = '',
 }) => {
   const { firebaseUser, profile, people, collections, gifts, shoppingItems } = useApp();
 
+  const [plans, setPlans] = useState<Circle[]>([]);
+  const [audienceChoice, setAudienceChoice] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [isInbox, setIsInbox] = useState(false);
   const [recipientIds, setRecipientIds] = useState<string[]>([]);
@@ -67,6 +74,26 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
     return () => { if (element?.open) element.close(); };
   }, [open, firebaseUser]);
 
+  useEffect(() => {
+    setPlans([]);
+    setAudienceChoice(null);
+    if (!open || editingGift || !firebaseUser) return;
+    let active = true;
+    void listCircles(firebaseUser.uid).then((data) => { if (active) setPlans(data); }).catch(() => {});
+    return () => { active = false; };
+  }, [open, editingGift, firebaseUser]);
+  const selectedPeople = people.filter((person) => recipientIds.includes(person.id));
+  const planOptions = plans.flatMap((circle) => {
+    if (isInbox || editingGift || !selectedPeople.length || selectedPeople.length !== recipientIds.length) return [];
+    const subject = selectedPeople.find((person) => (circle.createdByUid === firebaseUser?.uid && circle.subjectPersonId === person.id)
+      || (circle.subjectUserId && person.linkedUserId === circle.subjectUserId));
+    const others = selectedPeople.filter((person) => person.id !== subject?.id);
+    if (!subject || selectedPeople.some((person) => person.linkedUserId === firebaseUser?.uid)
+      || others.some((person) => !person.linkedUserId)) return [];
+    return [{ circle, excluded: others.map((person) => person.linkedUserId!) }];
+  });
+  const selectedAudience = audienceChoice ?? (planOptions.length === 1 ? planOptions[0].circle.id : '');
+  const activePlan = planOptions.find((plan) => plan.circle.id === selectedAudience);
   const activePeople = useMemo(() => people.filter((p) => !p.archived), [people]);
   const activeCollections = useMemo(() => collections.filter((c) => !c.archived), [collections]);
 
@@ -114,7 +141,8 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
       setIsSharedGift(editingGift.isSharedGift);
       setClaimOnCreation(false);
     } else {
-      setName('');
+      setName(captureIdea.slice(0, 200));
+      if (captureIdea) touched.current.add('name');
       setIsInbox(defaultInbox);
       setRecipientIds(defaultPersonId ? [defaultPersonId] : []);
       setCollectionIds(defaultCollectionId ? [defaultCollectionId] : []);
@@ -128,12 +156,12 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
       setDescription('');
       setProductCategory('');
       setAvailability('');
-      setNotes('');
+      setNotes(captureIdea.length > 200 ? captureIdea : '');
       setQuantity(1);
       setIsSharedGift(false);
       setClaimOnCreation(false);
     }
-  }, [open, editingGift, defaultPersonId, defaultInbox, defaultCollectionId, captureUrl]);
+  }, [open, editingGift, defaultPersonId, defaultInbox, defaultCollectionId, captureUrl, captureIdea]);
 
   useEffect(() => {
     if (!open || !firebaseUser) return;
@@ -266,9 +294,10 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
         await createGift(firebaseUser.uid, {
           ...payload,
           claimOnCreation: !isInbox && claimOnCreation,
-        });
+        }, activePlan);
       }
       onClose();
+      if (activePlan) onSharedPlan(activePlan.circle.id);
     } catch {
       setError('Could not save this gift. Check the values and try again.');
     } finally {
@@ -325,6 +354,7 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
             </button>
             <button
               type="button"
+              disabled={Boolean(editingGift?.planCircleId)}
               onClick={() => setIsInbox(true)}
               className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs font-bold transition-colors min-h-[42px] ${
                 isInbox
@@ -599,7 +629,17 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
             />
           </div>
 
-          {!editingGift && !isInbox && (
+          {!isInbox && !editingGift && planOptions.length > 0 && <label className="block text-sm font-semibold">
+            Planning audience
+            <select className="block w-full rounded-xl border border-[var(--uw-border)] bg-[var(--uw-bg)] p-2" value={activePlan?.circle.id ?? ''}
+              onChange={(event) => setAudienceChoice(event.target.value)}>
+              <option value="">Only me</option>
+              {planOptions.map(({ circle }) => <option key={circle.id} value={circle.id}>{circle.subjectPersonName} · planning partners</option>)}
+            </select>
+            {activePlan && <span className="block font-normal">Eligible current and future partners see the name, description, product link and suggested price. Recipients are excluded. Your notes and shopping stay private.</span>}
+          </label>}
+
+          {!editingGift && !isInbox && !activePlan && (
             <label className="flex items-center gap-2.5 rounded-2xl bg-[var(--uw-bg)] border border-[var(--uw-border)] p-3.5 text-sm cursor-pointer">
               <input
                 type="checkbox"

@@ -7,7 +7,6 @@ import {
   Settings,
   Search,
   ShoppingCart,
-  Share2,
   Users,
 } from 'lucide-react';
 import { GiftMarkIcon } from './components/BrandVisuals';
@@ -17,6 +16,7 @@ import { GiftFormModal } from './components/GiftFormModal';
 import { GiftsAndInboxView } from './components/GiftsAndInboxView';
 import { HomeView, type NavTab } from './components/HomeView';
 import { NoticeCenter } from './components/NoticeCenter';
+import { PeopleSharing, type PeopleEntry } from './components/PeopleSharing';
 import { PeopleRadarView } from './components/PeopleRadarView';
 import { SearchPanel, type SearchHit } from './components/SearchPanel';
 import { SettingsModal } from './components/SettingsModal';
@@ -26,7 +26,7 @@ import { SignInScreen } from './components/SignInScreen';
 import { AppProvider, useApp } from './contexts/AppContext';
 import { useEmulators } from './lib/firebase';
 import { readSharingLink, type SharingEntry } from './types/sharingLinks';
-import { productUrl, type GiftIdea } from './types/domain';
+import { productUrl, type GiftIdea, type PersonProfile } from './types/domain';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'home', label: 'Home', icon: Home },
@@ -34,23 +34,41 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ 
   { id: 'ideas', label: 'Ideas', icon: Lightbulb },
   { id: 'shopping', label: 'Shopping', icon: ShoppingCart },
   { id: 'events', label: 'Events', icon: Calendar },
-  { id: 'sharing', label: 'Sharing', icon: Share2 },
 ];
 
 type CaptureProps = {
   pendingCapture: string;
   consumeCapture: () => void;
   pendingSharing: SharingEntry | null;
+  pendingPeople: PeopleEntry | null;
+  consumePeople: () => void;
   consumeSharing: () => void;
 };
-const AppShell: React.FC<CaptureProps> = ({ pendingCapture, consumeCapture, pendingSharing, consumeSharing }) => {
-  const { firebaseUser, profile, authReady, dataLoading, dataError, gifts } = useApp();
+const AppShell: React.FC<CaptureProps> = ({ pendingCapture, consumeCapture, pendingSharing, consumeSharing, pendingPeople, consumePeople }) => {
+  const { firebaseUser, profile, authReady, dataLoading, dataError, gifts, people } = useApp();
   const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [peoplePanel, setPeoplePanel] = useState(false);
+  const [panelPersonId, setPanelPersonId] = useState('');
+  const [peopleEntry, setPeopleEntry] = useState<PeopleEntry | null>(null);
+  const [peopleRequests, setPeopleRequests] = useState(false);
+  const panelPerson = people.find((person) => person.id === panelPersonId) ?? null;
+  const openPeoplePanel = (person?: PersonProfile, requests = false) => {
+    setPanelPersonId(person?.id ?? '');
+    setPeopleEntry(null);
+    setPeopleRequests(requests);
+    setPeoplePanel(true);
+    setActiveTab('people');
+  };
+  const openSharing = (target: SharingEntry) => {
+    setSharingEntry(target);
+    setActiveTab('sharing');
+  };
   const [sharingEntry, setSharingEntry] = useState<SharingEntry | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchHit, setSearchHit] = useState<SearchHit | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
+  const [captureIdea, setCaptureIdea] = useState('');
   const [captureUrl, setCaptureUrl] = useState('');
   const [giftModalOpen, setGiftModalOpen] = useState(false);
   const [editingGift, setEditingGift] = useState<GiftIdea | null>(null);
@@ -61,6 +79,7 @@ const AppShell: React.FC<CaptureProps> = ({ pendingCapture, consumeCapture, pend
 
   useEffect(() => {
     if (!firebaseUser || !authReady || dataLoading || dataError || !pendingCapture) return;
+    setCaptureIdea('');
     setCaptureUrl(pendingCapture);
     setEditingGift(null);
     setGiftDefaultPerson(null);
@@ -76,6 +95,16 @@ const AppShell: React.FC<CaptureProps> = ({ pendingCapture, consumeCapture, pend
     setActiveTab('sharing');
     consumeSharing();
   }, [firebaseUser, authReady, dataLoading, dataError, pendingSharing, consumeSharing]);
+
+  useEffect(() => {
+    if (!firebaseUser || !authReady || dataLoading || dataError || !pendingPeople) return;
+    setPeopleEntry(pendingPeople);
+    setPanelPersonId('');
+    setPeopleRequests(true);
+    setPeoplePanel(true);
+    setActiveTab('people');
+    consumePeople();
+  }, [firebaseUser, authReady, dataLoading, dataError, pendingPeople, consumePeople]);
 
   if (!authReady) {
     return (
@@ -99,7 +128,9 @@ const AppShell: React.FC<CaptureProps> = ({ pendingCapture, consumeCapture, pend
     inbox?: boolean;
     collectionId?: string | null;
     url?: string;
+    idea?: string;
   }) => {
+    setCaptureIdea(opts?.idea ?? '');
     setCaptureUrl(opts?.url ?? '');
     setEditingGift(null);
     setGiftDefaultPerson(opts?.personId ?? null);
@@ -109,6 +140,7 @@ const AppShell: React.FC<CaptureProps> = ({ pendingCapture, consumeCapture, pend
   };
 
   const openEditGift = (gift: GiftIdea) => {
+    setCaptureIdea('');
     setCaptureUrl('');
     setEditingGift(gift);
     setGiftDefaultPerson(null);
@@ -196,8 +228,11 @@ const AppShell: React.FC<CaptureProps> = ({ pendingCapture, consumeCapture, pend
             Currency: <strong className="text-[var(--uw-text)]">{profile?.preferredCurrency || 'NZD'}</strong>
           </span>
           <div className="flex items-center gap-1">
+          <button type="button" onClick={() => openSharing({ kind: 'circles' })}
+            className="rounded-lg px-2 py-1 text-xs font-semibold">Sharing</button>
           <NoticeCenter openSharing={(target) => { setSharingEntry(target); setActiveTab('sharing'); }}
-            openPeople={() => { setSearchHit(null); setActiveTab('people'); }} />
+            openPeople={() => { setSearchHit(null); setActiveTab('people'); }}
+            openConnections={() => openPeoplePanel(undefined, true)} />
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
@@ -233,20 +268,27 @@ const AppShell: React.FC<CaptureProps> = ({ pendingCapture, consumeCapture, pend
                   if (tab === 'ideas') setIdeasCollectionFilter('all');
                   setActiveTab(tab);
                 }}
-                onAddGift={(url) => openNewGift({ url })}
+                onAddGift={(url, idea) => openNewGift({ url, idea })}
               />
             )}
             {activeTab === 'people' && (
+              <>
+              {peoplePanel && <PeopleSharing key={`${panelPersonId}/${peopleEntry?.id ?? ''}/${peopleRequests}`} person={panelPerson}
+                entry={peopleEntry} showRequests={peopleRequests} onClose={() => setPeoplePanel(false)}
+                onWishlist={() => openSharing({ kind: 'myWishlist' })}
+                onPlan={(person) => openSharing({ kind: 'personPlan', id: person.id })} />}
               <PeopleRadarView key={searchHit?.kind === 'people' ? searchHit.id : 'all'}
                 initialPersonId={searchHit?.kind === 'people' ? searchHit.id : null}
+                onSharePerson={(person) => openPeoplePanel(person)} onManageFamily={() => openPeoplePanel()}
                 onAddGiftForPerson={(personId) => openNewGift({ personId })}
-              />
+              /></>
             )}
             {activeTab === 'ideas' && (
               <GiftsAndInboxView
                 initialCollectionFilter={ideasCollectionFilter}
                 onOpenNewGift={(opts) => openNewGift(opts)}
                 onEditGift={openEditGift}
+                onGoToPlan={(id) => openSharing({ kind: 'openPlan', id })}
                 onGoToShopping={() => setActiveTab('shopping')}
               />
             )}
@@ -268,7 +310,7 @@ const AppShell: React.FC<CaptureProps> = ({ pendingCapture, consumeCapture, pend
       {/* Mobile Bottom Tab Bar (5 tabs, <= 64px height so combined sticky surfaces stay <= 15% viewport) */}
       <nav
         aria-label="Mobile navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--uw-surface)]/95 backdrop-blur-md border-t border-[var(--uw-border)] grid grid-cols-6 h-16"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--uw-surface)]/95 backdrop-blur-md border-t border-[var(--uw-border)] grid grid-cols-5 h-16"
       >
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
@@ -297,15 +339,17 @@ const AppShell: React.FC<CaptureProps> = ({ pendingCapture, consumeCapture, pend
       <GiftFormModal
         open={giftModalOpen}
         onClose={() => setGiftModalOpen(false)}
+        onSharedPlan={(id) => openSharing({ kind: 'openPlan', id })}
         editingGift={editingGift}
         defaultPersonId={giftDefaultPerson}
         defaultInbox={giftDefaultInbox}
         captureUrl={captureUrl}
+        captureIdea={captureIdea}
         defaultCollectionId={giftDefaultCollection}
       />
 
       {searchOpen && <SearchPanel onClose={() => setSearchOpen(false)} onOpen={openSearchResult} />}
-      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <SettingsModal onWishlist={() => { setSettingsOpen(false); openSharing({ kind: 'myWishlist' }); }} open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </div>
   );
 };
@@ -316,13 +360,18 @@ function AccountShell(props: CaptureProps) {
 }
 
 export default function App() {
+  const [pendingPeople, setPendingPeople] = useState<PeopleEntry | null>(null);
   const [pendingSharing, setPendingSharing] = useState<SharingEntry | null>(null);
   const [pendingCapture, setPendingCapture] = useState('');
   useEffect(() => {
     const incoming = new URL(window.location.href);
-    const params = ['captureUrl', 'captureText', 'captureTitle', 'invite', 'request', 'wishlist'];
+    const params = ['captureUrl', 'captureText', 'captureTitle', 'invite', 'request', 'wishlist', 'connection', 'family'];
     if (!params.some((key) => incoming.searchParams.has(key))) return;
     setPendingSharing(readSharingLink(incoming));
+    const connection = incoming.searchParams.get('connection');
+    const family = incoming.searchParams.get('family');
+    if (connection && /^[a-f0-9]{32}$/.test(connection)) setPendingPeople({ kind: 'connection', id: connection });
+    else if (family && /^[a-f0-9]{32}\.[a-f0-9]{32}$/.test(family)) setPendingPeople({ kind: 'family', id: family });
     const url = incoming.searchParams.get('captureUrl') ||
       incoming.searchParams.get('captureText')?.match(/https?:\/\/[^\s]+/)?.[0] || '';
     setPendingCapture(productUrl(url) ?? '');
@@ -334,7 +383,7 @@ export default function App() {
       {useEmulators && <p className="bg-[var(--uw-primary)] p-2 text-center text-xs text-[var(--uw-primary-fg)]">Local Firebase emulator · synthetic accounts only</p>}
       <AppProvider>
         <AccountShell pendingCapture={pendingCapture} consumeCapture={() => setPendingCapture('')}
-          pendingSharing={pendingSharing} consumeSharing={() => setPendingSharing(null)} />
+          pendingPeople={pendingPeople} consumePeople={() => setPendingPeople(null)} pendingSharing={pendingSharing} consumeSharing={() => setPendingSharing(null)} />
       </AppProvider>
     </ErrorBoundary>
   );

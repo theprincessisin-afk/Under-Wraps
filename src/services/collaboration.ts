@@ -1,6 +1,6 @@
 import {
   collection, deleteDoc, deleteField, doc, getDocFromServer, getDocsFromServer, onSnapshot, query, runTransaction,
-  serverTimestamp, setDoc, updateDoc, where, writeBatch, type Timestamp, type Query,
+  serverTimestamp, setDoc, updateDoc, where, writeBatch, type Timestamp, type Query, type WriteBatch,
 } from 'firebase/firestore';
 import { circleAudienceBounds, circleAudienceFilters } from './circleAudience';
 import { auth, db } from '../lib/firebase';
@@ -26,6 +26,8 @@ export interface Invitation {
   circleId?: string;
   placeholderPersonId?: string;
   acceptedByUid?: string;
+  expiryDays?: number;
+  createdAt?: Timestamp;
   status: 'pending' | 'accepted' | 'declined' | 'revoked';
 }
 export interface SharedIdea {
@@ -33,6 +35,7 @@ export interface SharedIdea {
   authorUid: string;
   name: string;
   description?: string;
+  url?: string | null;
   currency: string;
   suggestedPrice?: number | null;
   recipientUserIds: string[];
@@ -149,6 +152,13 @@ export async function saveSharedReference(uid: string, circleId: string, referen
   await updateDoc(circleRef(circleId), { sharedReference: reference, updatedAt: serverTimestamp() });
 }
 
+export async function editSharedIdea(uid: string, circle: Circle, gift: SharedIdea, details: {
+  description: string; suggestedPrice: number | null; url: string | null;
+}) {
+  account(uid);
+  await updateDoc(ideaRef(circle, gift.id), { ...details, updatedAt: serverTimestamp() });
+}
+
 export async function deleteSharedIdea(uid: string, circle: Circle, gift: SharedIdea) {
   account(uid);
   await deleteDoc(ideaRef(circle, gift.id));
@@ -169,13 +179,20 @@ export async function listInvitations(uid: string) {
   ]);
   return { sent, received };
 }
+export function invitationState(invitation: Invitation) {
+  if (invitation.status !== 'pending') return invitation.status;
+  if (invitation.expiryDays && invitation.createdAt
+    && invitation.createdAt.toMillis() + invitation.expiryDays * 86_400_000 <= Date.now()) return 'expired';
+  return 'awaiting acceptance';
+}
+
 export async function sendInvitation(uid: string, email: string, target: { circleId: string } | { placeholderPersonId: string }) {
   const user = account(uid);
   const invitationId = makeId('invite');
   await setDoc(doc(db, 'invitations', invitationId), {
     id: invitationId, inviterId: uid, inviterName: (user.displayName || 'Under Wraps user').slice(0, 120),
     inviteeEmail: email.trim(), inviteType: 'circleId' in target ? 'circle' : 'register',
-    grantsBoardAccess: false, status: 'pending', ...target, ...timestamps(),
+    grantsBoardAccess: false, status: 'pending', expiryDays: 7, ...target, ...timestamps(),
   });
   return invitationId;
 }
@@ -220,24 +237,30 @@ export async function linkPlaceholder(uid: string, invitation: Invitation) {
   });
 }
 
-export async function publishSharedIdea(uid: string, circle: Circle, input: {
-  name: string; description: string; recipientIds: string[]; currency: string; suggestedPrice: number | null;
-}) {
+type SharedIdeaInput = {
+  name: string; description: string; recipientIds: string[]; currency: string; suggestedPrice: number | null; url?: string | null;
+};
+
+export function addSharedIdea(batch: WriteBatch, uid: string, circle: Circle, giftId: string, input: SharedIdeaInput) {
   account(uid);
-  const giftId = makeId('shared');
   const recipientUserIds = [...new Set(input.recipientIds.map(id))].sort();
   const maxRecipients = circle.subjectPersonId ? 7 : 8;
   if (recipientUserIds.length > maxRecipients) throw new Error(`Choose up to ${maxRecipients} additional recipients.`);
   if (recipientUserIds.includes(uid)) throw new Error('A recipient cannot publish their own surprise gift.');
-  await setDoc(ideaRef(circle, giftId), {
+  batch.set(ideaRef(circle, giftId), {
     id: giftId, circleId: circle.id, authorUid: uid, subjectUserId: circle.subjectUserId ?? null,
     recipientUserIds, audienceMode: 'circle', audienceBounds: circleAudienceBounds(recipientUserIds),
-    memberUids: [], name: input.name.trim(), description: input.description.trim(),
+    memberUids: [], name: input.name.trim(), description: input.description.trim(), url: input.url ?? null,
     categories: [], currency: input.currency, quantity: 1, suggestedPrice: input.suggestedPrice,
     isSharedGift: true, status: 'idea', ...timestamps(),
   });
 }
 
+export async function publishSharedIdea(uid: string, circle: Circle, input: SharedIdeaInput) {
+  const batch = writeBatch(db);
+  addSharedIdea(batch, uid, circle, makeId('shared'), input);
+  await batch.commit();
+}
 export async function enableCircleAudience(uid: string, circle: Circle, gift: SharedIdea) {
   account(uid);
   await updateDoc(ideaRef(circle, gift.id), {

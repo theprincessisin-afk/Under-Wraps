@@ -35,3 +35,7 @@ Use this repository as the application source. Preserve its existing Firebase cl
 - Paste an eligible product link and a blocked product link. Check editable metadata, a manual edit during lookup, and link-only inbox saving. Availability reflects captured metadata, and retailer or browser restrictions can prevent extraction.
 - Test installation from a supported Android browser and **Add to Home Screen** on iOS. Open the installed app and test Google popup or normal tab sign-in, top and bottom safe areas, back navigation and PWA shared-link capture where supported. The app is network-only. Browsers own install prompts and share-target support.
 - Recheck live read, write and hosting usage after the smoke test and before widening access. Keep billing disabled when operating this release under the free household model.
+
+## People First handover
+
+Read [data compatibility and rollback](PEOPLE-MIGRATION.md) before any live inspection or release. Use the fictional family, overlapping sharing, verified-email and different-email connection journeys in the demo project. Verify legacy surprise safety after identity binding, role changes and revocation. Neither automated email nor Gemini is configured. Review the [retailer evidence](RETAILER-RETRIEVAL.md) before changing extraction.

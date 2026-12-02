@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { useApp } from '../contexts/AppContext';
 import {
-  addIdeaComment, changeWishlistShare, coordinateClaim, createCircle, decideAccess, decideInvitation, deleteSharedIdea,
+  addIdeaComment, changeWishlistShare, coordinateClaim, createCircle, decideAccess, decideInvitation, deleteSharedIdea, editSharedIdea, invitationState,
   linkPlaceholder, listCircleDetails, listCircles, watchIdeaDetails, listInvitations, listWishlist, moderateComment,
   publishSharedIdea, enableCircleAudience, readInvitation, revokeInvitation, removeWishlistIdea, requestCircleAccess, revokeAccess, saveSharedReference, saveWishlistIdea,
   sendInvitation, setGuardianRole, watchCircleMembership, watchSharedWishlist, type Circle, type Invitation, type WishlistItem, type Comment, type Coordination,
@@ -40,6 +40,7 @@ export function SharingView({ entry = null, clearEntry }: { entry?: SharingEntry
   const currency = profile?.preferredCurrency ?? 'NZD';
   const linkedPeople = people.filter((person) => !person.archived && person.linkedUserId && person.linkedUserId !== uid);
 
+  const [planPerson, setPlanPerson] = useState('');
   const [section, setSection] = useState<Section>('circles');
   const [circles, setCircles] = useState<Circle[]>([]);
   const [circleId, setCircleId] = useState('');
@@ -72,7 +73,15 @@ export function SharingView({ entry = null, clearEntry }: { entry?: SharingEntry
 
   useEffect(() => {
     if (!uid || !entry) return;
-    if (entry.kind === 'invite' && 'id' in entry) {
+    if (entry.kind === 'openPlan') {
+      setSection('circles');
+      setCircleId(entry.id);
+    } else if (entry.kind === 'personPlan') {
+      setSection('circles');
+      setPlanPerson(entry.id);
+    } else if (entry.kind === 'myWishlist') {
+      setSection('wishlists');
+    } else if (entry.kind === 'invite' && 'id' in entry) {
       setSection('invitations');
       const token = entry.id;
       void readInvitation(uid, token).then((invite) => {
@@ -101,6 +110,12 @@ export function SharingView({ entry = null, clearEntry }: { entry?: SharingEntry
   useEffect(() => {
     if (shareUrl) document.getElementById('sharing-link')?.scrollIntoView({ block: 'nearest' });
   }, [shareUrl]);
+
+  useEffect(() => {
+    if (!planPerson || !uid) return;
+    const match = circles.find((item) => item.createdByUid === uid && item.subjectPersonId === planPerson);
+    if (match) setCircleId(match.id);
+  }, [planPerson, circles, uid]);
 
   const showLink = (kind: 'invite' | 'request' | 'wishlist', id: string) => setShareUrl(sharingLink(kind, id));
 
@@ -225,6 +240,9 @@ export function SharingView({ entry = null, clearEntry }: { entry?: SharingEntry
           void navigator.clipboard.writeText(shareUrl).then(() => setFeedback('Link copied.'))
             .catch(() => setFeedback('Select and copy the link above.'));
         }}>Copy link</button>
+        {typeof navigator.share === 'function' && <button type="button" className={action}
+          onClick={() => void navigator.share({ title: 'Under Wraps link', url: shareUrl }).catch(() => {})}>Share link</button>}
+        <a className={action} href={`mailto:?subject=${encodeURIComponent('Under Wraps link')}&body=${encodeURIComponent(shareUrl)}`}>Open email draft</a>
         <button type="button" className={action} onClick={() => setShareUrl('')}>Close link</button>
       </div>
     </div>}
@@ -246,7 +264,7 @@ export function SharingView({ entry = null, clearEntry }: { entry?: SharingEntry
           }, 'Circle created.')}>
             <Field label="Circle name (optional when selecting a person)" name="name" maxLength={120} />
             <label className="block text-sm font-semibold">Person from your radar (optional)
-              <select className={field} name="person" defaultValue=""><option value="">Choose a person</option>
+              <select key={planPerson} className={field} name="person" defaultValue={planPerson}><option value="">Choose a person</option>
                 {people.filter((person) => !person.archived).map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}
               </select>
             </label>
@@ -368,6 +386,23 @@ export function SharingView({ entry = null, clearEntry }: { entry?: SharingEntry
         </div>
         {gift && <Panel title={gift.name}>
           {gift.description && <p className={small}>{gift.description}</p>}
+          {sanitizeExternalUrl(gift.url) && <a className="text-sm underline" href={sanitizeExternalUrl(gift.url)!} target="_blank" rel="noreferrer">View product</a>}
+          <details><summary className="cursor-pointer text-sm font-semibold">Edit shared details</summary>
+            <form key={gift.id} className="space-y-2" onSubmit={(event) => submit(event, (data) => {
+              const price = textValue(data, 'price');
+              const raw = textValue(data, 'url');
+              const url = sanitizeExternalUrl(raw);
+              if (raw && !url) throw new Error('Enter a valid product URL.');
+              return editSharedIdea(uid, circle, gift, {
+                description: textValue(data, 'description'), suggestedPrice: price ? Number(price) : null, url,
+              });
+            }, 'Shared details saved.')}>
+              <label className="block text-sm">Description<textarea className={field} name="description" maxLength={2000} defaultValue={gift.description} /></label>
+              <label className="block text-sm">Suggested price ({gift.currency})<input className={field} name="price" type="number" min="0" max="1000000" step="any" defaultValue={gift.suggestedPrice ?? ''} /></label>
+              <label className="block text-sm">Product URL<input className={field} name="url" type="url" maxLength={2000} defaultValue={gift.url ?? ''} /></label>
+              <button className={primary} disabled={busy}>Save shared details</button>
+            </form>
+          </details>
           {gift.suggestedPrice != null && <p className={small}>{formatMoney(gift.suggestedPrice, gift.currency)}</p>}
           {gift.authorUid === uid && <div className="flex flex-wrap gap-2">
             {!gift.audienceMode && <button className={action} disabled={busy} onClick={() => {
@@ -375,12 +410,12 @@ export function SharingView({ entry = null, clearEntry }: { entry?: SharingEntry
                 void perform(() => enableCircleAudience(uid, circle, gift), 'Eligible circle members can now see this idea.');
               }
             }}>Enable access for new members</button>}
-            <button className={action} disabled={busy} onClick={() => {
+            {ideaDetails && !ideaDetails.coordination && <button className={action} disabled={busy} onClick={() => {
               if (window.confirm('Remove this shared idea and close its discussion?')) void perform(async () => {
                 await deleteSharedIdea(uid, circle, gift);
                 setGiftId('');
               }, 'Shared idea removed.');
-            }}>Remove shared idea</button>
+            }}>Remove shared idea</button>}
           </div>}
           {ideaDetails && <>
             <ClaimActions key={gift.id} uid={uid} circle={circle} gift={gift} details={ideaDetails} busy={busy} creator={creator} perform={perform} />
@@ -406,8 +441,8 @@ export function SharingView({ entry = null, clearEntry }: { entry?: SharingEntry
       <Panel title="Received">
         {received.length === 0 && <p className={small}>No invitations.</p>}
         {received.map((invite) => <div key={invite.id} className="space-y-2 rounded-xl bg-[var(--uw-bg)] p-3">
-          <p className={small}>{invite.inviterName} · {invite.inviteType === 'circle' ? 'Circle invitation' : 'Connect a placeholder'} · {invite.status}</p>
-          {invite.status === 'pending' && <div className="flex flex-wrap gap-2">
+          <p className={small}>{invite.inviterName} · {invite.inviteType === 'circle' ? 'Circle invitation' : 'Connect a placeholder'} · {invitationState(invite)}</p>
+          {invitationState(invite) === 'awaiting acceptance' && <div className="flex flex-wrap gap-2">
             <button className={primary} disabled={busy} onClick={() => void perform(
               async () => { await decideInvitation(uid, invite, true); setFocusedInvite(null); }, 'Invitation accepted.')}>Accept</button>
             <button className={action} disabled={busy} onClick={() => void perform(
@@ -430,8 +465,8 @@ export function SharingView({ entry = null, clearEntry }: { entry?: SharingEntry
           <button className={primary} disabled={busy}>Invite to register</button>
         </form>
         {invitations.sent.map((invite) => <div key={invite.id} className="flex flex-wrap items-center gap-2 text-sm">
-          <span className="break-all">{invite.inviteeEmail}</span><span>{invite.status}</span>
-          {invite.status === 'pending' && <>
+          <span className="break-all">{invite.inviteeEmail}</span><span>{invitationState(invite)}</span>
+          {invitationState(invite) === 'awaiting acceptance' && <>
             <button type="button" className={action} onClick={() => showLink('invite', invite.id)}>Show invitation link</button>
             <button type="button" className={action} disabled={busy}
               onClick={() => void perform(() => revokeInvitation(uid, invite.id), 'Invitation revoked.')}>Revoke invitation</button>

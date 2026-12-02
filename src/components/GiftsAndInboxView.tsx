@@ -28,6 +28,7 @@ interface GiftsAndInboxViewProps {
   initialCollectionFilter?: string;
   onOpenNewGift: (opts?: { inbox?: boolean; collectionId?: string | null }) => void;
   onEditGift: (gift: GiftIdea) => void;
+  onGoToPlan: (id: string) => void;
   onGoToShopping: () => void;
 }
 
@@ -36,6 +37,7 @@ export const GiftsAndInboxView: React.FC<GiftsAndInboxViewProps> = ({
   onOpenNewGift,
   onEditGift,
   onGoToShopping,
+  onGoToPlan,
 }) => {
   const { firebaseUser, gifts, people, collections } = useApp();
   const [scopeTab, setScopeTab] = useState<'all' | 'boards' | 'inbox'>('all');
@@ -103,6 +105,7 @@ export const GiftsAndInboxView: React.FC<GiftsAndInboxViewProps> = ({
 
   const handleClaimClick = async (gift: GiftIdea) => {
     if (!firebaseUser) return;
+    if (gift.planCircleId) { onGoToPlan(gift.planCircleId); return; }
     if (gift.isInbox) {
       setAssignRecipients([]);
       setAssigningGift(gift);
@@ -451,7 +454,7 @@ export const GiftsAndInboxView: React.FC<GiftsAndInboxViewProps> = ({
                         }`}
                       >
                         <ShoppingBag className="w-3.5 h-3.5" />
-                        <span>{gift.status === 'idea' ? 'Claim' : 'Claim again'}</span>
+                        <span>{gift.planCircleId ? 'Open plan' : gift.status === 'idea' ? 'Claim' : 'Claim again'}</span>
                       </button>
                     )}
 

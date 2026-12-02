@@ -126,6 +126,7 @@ export interface EventCollection {
 }
 
 export interface GiftIdea {
+  planCircleId?: string;
   id: string;
   ownerId: string;
   createdByUid: string;
