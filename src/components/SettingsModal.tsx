@@ -189,15 +189,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
           <div className="space-y-2.5 pt-2 border-t border-[var(--uw-border)]">
             <span className="block text-sm font-semibold">Discreet notifications</span>
             <p className="text-xs text-[var(--uw-text-muted)]">
-              Reminders for birthdays and future circle updates. No shopping or budget nags.
+              Choose which updates appear in the in-app notification panel.
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
               {(
                 [
                   ['birthdays', 'Upcoming birthdays'],
                   ['invitations', 'Invitations'],
-                  ['wishlistRemoved', 'Removed claimed wishlist'],
-                  ['jointPurchases', 'Joint purchase requests'],
+                  ['accessRequests', 'Circle access requests'],
                 ] as const
               ).map(([key, label]) => (
                 <label

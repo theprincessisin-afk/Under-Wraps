@@ -10,6 +10,7 @@ import {
   ShoppingBag,
   Trash2,
 } from 'lucide-react';
+import { matchesSearch } from '../types/search';
 import { useApp } from '../contexts/AppContext';
 import {
   claimGiftToShoppingList,
@@ -65,7 +66,8 @@ export const GiftsAndInboxView: React.FC<GiftsAndInboxViewProps> = ({
   }, [gifts]);
 
   const filteredGifts = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const personNames = new Map(people.map((person) => [person.id, person.name]));
+    const occasionNames = new Map(collections.map((event) => [event.id, event.name]));
     const list = gifts.filter((g) => {
       if (g.archived) return false;
       if (scopeTab === 'boards' && g.isInbox) return false;
@@ -74,12 +76,9 @@ export const GiftsAndInboxView: React.FC<GiftsAndInboxViewProps> = ({
       if (collectionFilter !== 'all' && !g.collectionIds.includes(collectionFilter)) return false;
       if (categoryFilter !== 'all' && !g.categories.includes(categoryFilter)) return false;
       if (statusFilter !== 'all' && g.status !== statusFilter) return false;
-      if (!q) return true;
-      return (
-        g.name.toLowerCase().includes(q) ||
-        (g.retailer || '').toLowerCase().includes(q) ||
-        (g.description || '').toLowerCase().includes(q)
-      );
+      return matchesSearch(searchTerm, g.name, g.retailer, g.description, g.notes, g.productCategory,
+        g.availability, ...g.categories, ...g.recipientIds.map((id) => personNames.get(id)),
+        ...g.collectionIds.map((id) => occasionNames.get(id)));
     });
 
     if (sortBy === 'name') {
@@ -91,7 +90,7 @@ export const GiftsAndInboxView: React.FC<GiftsAndInboxViewProps> = ({
         || (a.suggestedPrice ?? 0) - (b.suggestedPrice ?? 0));
     }
     return list;
-  }, [gifts, scopeTab, personFilter, collectionFilter, categoryFilter, statusFilter, searchTerm, sortBy]);
+  }, [gifts, people, collections, scopeTab, personFilter, collectionFilter, categoryFilter, statusFilter, searchTerm, sortBy]);
 
   const handleGiftAction = async (operation: () => Promise<void>) => {
     setActionError(null);

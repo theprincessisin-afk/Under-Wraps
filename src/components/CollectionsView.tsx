@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   Calendar,
@@ -23,6 +23,7 @@ import { nextAnnualDate } from '../types/planning';
 import { PersonAvatar } from './BrandVisuals';
 
 interface CollectionsViewProps {
+  initialEventId?: string | null;
   onOpenGiftsForCollection: (collectionId: string) => void;
 }
 
@@ -34,9 +35,9 @@ const COLLECTION_TYPES: Array<{ value: CollectionType; label: string }> = [
   { value: 'other', label: 'Other' },
 ];
 
-export const CollectionsView: React.FC<CollectionsViewProps> = ({ onOpenGiftsForCollection }) => {
+export const CollectionsView: React.FC<CollectionsViewProps> = ({ onOpenGiftsForCollection, initialEventId = null }) => {
   const { firebaseUser, collections, people, gifts, shoppingItems } = useApp();
-  const [tab, setTab] = useState<'active' | 'archived'>('active');
+  const [tab, setTab] = useState<'active' | 'archived'>(collections.some((event) => event.id === initialEventId && event.archived) ? 'archived' : 'active');
   const [formOpen, setFormOpen] = useState(false);
   const [reuseFrom, setReuseFrom] = useState<EventCollection | null>(null);
   const [carryIdeas, setCarryIdeas] = useState(false);
@@ -57,6 +58,10 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({ onOpenGiftsFor
     () => collections.filter((c) => (tab === 'archived' ? c.archived : !c.archived)),
     [collections, tab]
   );
+
+  useEffect(() => {
+    if (initialEventId) document.getElementById(`event-card-${initialEventId}`)?.scrollIntoView({ block: 'center' });
+  }, [initialEventId, tab]);
 
   const openCreate = () => {
     setReuseFrom(null);
@@ -219,6 +224,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({ onOpenGiftsFor
             return (
               <div
                 key={col.id}
+                id={`event-card-${col.id}`}
                 className="rounded-3xl bg-[var(--uw-surface)] border border-[var(--uw-border)] p-6 flex flex-col justify-between gap-5"
               >
                 <div className="space-y-3">

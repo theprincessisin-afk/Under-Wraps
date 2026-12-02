@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { seedSampleFamilyData } from '../services/firestoreService';
-import { computeShoppingItemTotal, formatMoney } from '../types/domain';
+import { computeShoppingItemTotal, formatMoney, productUrl } from '../types/domain';
 import { nextAnnualDate } from '../types/planning';
 import { PersonAvatar, WrappedGiftsIllustration } from './BrandVisuals';
 
@@ -18,7 +18,7 @@ export type NavTab = 'home' | 'people' | 'ideas' | 'shopping' | 'events' | 'shar
 
 interface HomeViewProps {
   onNavigate: (tab: NavTab) => void;
-  onAddGift: () => void;
+  onAddGift: (url?: string) => void;
 }
 
 function daysUntilMonthDay(dateStr?: string | null): number | null {
@@ -32,6 +32,8 @@ function daysUntilMonthDay(dateStr?: string | null): number | null {
 
 export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onAddGift }) => {
   const { firebaseUser, profile, people, collections, gifts, shoppingItems, theme } = useApp();
+  const [capture, setCapture] = useState('');
+  const [captureError, setCaptureError] = useState('');
   const [seeding, setSeeding] = useState(false);
 
   const firstName = useMemo(() => {
@@ -119,17 +121,31 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onAddGift }) => 
           <h1 className="text-3xl sm:text-4xl font-bold text-balance">
             Hello, {firstName}!
           </h1>
-          <p className="text-base text-[var(--uw-text-muted)]">
-            Let&apos;s find a few special surprises and keep everything neatly under wraps.
-          </p>
+          <form className="space-y-2 pt-2" onSubmit={(event) => {
+            event.preventDefault();
+            const link = productUrl(capture);
+            if (!link) { setCaptureError('Enter a valid HTTP or HTTPS product URL.'); return; }
+            setCapture('');
+            onAddGift(link);
+          }}>
+            <label htmlFor="home-capture" className="block text-sm font-semibold">Capture a product link</label>
+            <div className="flex flex-wrap gap-2">
+              <input id="home-capture" type="url" value={capture} maxLength={2000} required
+                onChange={(event) => { setCapture(event.target.value); setCaptureError(''); }}
+                className="min-w-0 flex-1 rounded-xl border border-[var(--uw-border)] bg-[var(--uw-bg)] px-3 py-2 text-sm"
+                placeholder="Paste a product URL" />
+              <button className="min-h-11 rounded-xl bg-[var(--uw-primary)] px-4 py-2 text-sm font-semibold text-[var(--uw-primary-fg)]">Review and save</button>
+            </div>
+            {captureError && <p role="alert" className="text-sm">{captureError}</p>}
+          </form>
           <div className="pt-2 flex flex-wrap items-center gap-3">
             <button
               type="button"
-              onClick={onAddGift}
-              className="inline-flex items-center gap-2 rounded-xl bg-[var(--uw-primary)] text-[var(--uw-primary-fg)] px-4 py-2.5 text-sm font-semibold hover:bg-[var(--uw-primary-hover)] transition-colors min-h-[44px]"
+              onClick={() => onAddGift()}
+              className="inline-flex items-center gap-2 rounded-xl border border-[var(--uw-border)] px-4 py-2.5 text-sm font-semibold hover:bg-[var(--uw-primary-hover)] transition-colors min-h-[44px]"
             >
               <Plus className="w-4 h-4" />
-              <span>Add gift idea</span>
+              <span>Add without a link</span>
             </button>
             {isEmptyAccount && (
               <button
@@ -145,7 +161,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onAddGift }) => 
           </div>
         </div>
 
-        <WrappedGiftsIllustration theme={theme} className="w-40 h-32 sm:w-48 sm:h-36 shrink-0 self-center md:self-auto" />
+        <WrappedGiftsIllustration theme={theme} className="hidden h-32 w-40 shrink-0 self-center sm:block sm:h-36 sm:w-48 md:self-auto" />
       </section>
 
       {/* 4 Summary Tiles */}

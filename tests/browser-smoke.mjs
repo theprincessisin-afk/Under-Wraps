@@ -90,23 +90,22 @@ try {
 
   const circleName = `Celebration ${suffix}`;
   await ownerPage.getByLabel('Circle name').fill(circleName);
+  await ownerPage.getByText('Advanced recipient options', { exact: true }).click();
   await ownerPage.getByLabel('Or registered recipient account ID').fill(recipient.uid);
   await ownerPage.getByRole('button', { name: 'Create circle' }).click();
   await ownerPage.getByRole('heading', { name: 'Shared ideas', exact: true }).waitFor();
-  await ownerPage.getByLabel('Invite their Google email').fill(collaborator.email);
-  await ownerPage.getByRole('button', { name: 'Invite to circle' }).click();
-  await ownerPage.getByText('Invitation created.', { exact: false }).waitFor();
-  await memberPage.getByRole('button', { name: 'Invitations', exact: true }).click();
-  await memberPage.getByRole('button', { name: 'Accept', exact: true }).click();
-  await memberPage.getByText('Invitation accepted.', { exact: true }).waitFor();
-
-  await ownerPage.getByRole('button', { name: 'Refresh', exact: true }).click();
-  const circleMembers = ownerPage.getByText('Circle members (2)', { exact: true });
-  await circleMembers.waitFor();
   const gift = `Test shared idea ${suffix}`;
   await ownerPage.getByLabel('Gift idea', { exact: true }).fill(gift);
   await ownerPage.getByRole('button', { name: 'Share idea', exact: true }).click();
   await ownerPage.getByRole('button', { name: gift, exact: true }).waitFor();
+
+  await ownerPage.getByLabel('Invite their Google email').fill(collaborator.email);
+  await ownerPage.getByRole('button', { name: 'Invite to circle' }).click();
+  await ownerPage.getByText('Invitation created.', { exact: true }).waitFor();
+  const inviteLink = await ownerPage.getByLabel('Shareable link').inputValue();
+  await memberPage.goto(inviteLink, { waitUntil: 'domcontentloaded' });
+  await memberPage.getByRole('button', { name: 'Accept', exact: true }).click();
+  await memberPage.getByText('Invitation accepted.', { exact: true }).waitFor();
 
   await memberPage.getByRole('button', { name: 'Circles', exact: true }).click();
   await selectCircle(memberPage, circleName);
@@ -129,32 +128,67 @@ try {
   await ownerPage.getByRole('button', { name: 'Remove comment', exact: true }).click();
   await ownerPage.getByText('Comment removed.', { exact: true }).waitFor();
   await ownerPage.getByText('Synthetic private discussion', { exact: true }).waitFor({ state: 'detached' });
-  const code = await ownerPage.locator('code').first().innerText();
-  await recipientPage.getByLabel('Circle code').fill(code);
+  await ownerPage.getByRole('button', { name: 'Share access request link' }).click();
+  const requestLink = await ownerPage.getByLabel('Shareable link').inputValue();
+  await recipientPage.goto(requestLink, { waitUntil: 'domcontentloaded' });
   await recipientPage.getByRole('button', { name: 'Request access', exact: true }).click();
   await recipientPage.getByRole('alert').waitFor();
   await recipientPage.getByText('No circles yet.', { exact: true }).waitFor();
-  console.log('PASS circle creation, invitation, gift discussion, moderation, recipient exclusion, private joint contribution and mobile layout');
+  console.log('PASS invite link, automatic historical access, discussion, moderation, surprise exclusion and private joint contribution');
+
+  await ownerPage.getByRole('button', { name: 'People', exact: true }).click();
+  await ownerPage.getByRole('button', { name: 'Add person', exact: true }).click();
+  await ownerPage.locator('#person-name').fill('Fictional collaborator');
+  await ownerPage.locator('form').filter({ has: ownerPage.locator('#person-name') }).locator('button[type=submit]').click();
+  await ownerPage.locator('#person-name').waitFor({ state: 'detached' });
+  await sharing(ownerPage);
+  await ownerPage.getByRole('button', { name: 'Invitations', exact: true }).click();
+  await ownerPage.locator('select[name=person]').selectOption({ label: 'Fictional collaborator' });
+  await ownerPage.getByLabel('Their Google email', { exact: true }).fill(collaborator.email);
+  await ownerPage.getByRole('button', { name: 'Invite to register' }).click();
+  await ownerPage.getByText('Invitation created.', { exact: true }).waitFor();
+  await memberPage.goto(await ownerPage.getByLabel('Shareable link').inputValue(), { waitUntil: 'domcontentloaded' });
+  await memberPage.getByRole('button', { name: 'Accept', exact: true }).click();
+  await memberPage.getByText('Invitation accepted.', { exact: true }).waitFor();
 
   await ownerPage.getByRole('button', { name: 'Wishlists', exact: true }).click();
   const wish = `Synthetic wishlist item ${suffix}`;
   await ownerPage.getByLabel('Wishlist idea', { exact: true }).fill(wish);
   await ownerPage.getByRole('button', { name: 'Add to wishlist', exact: true }).click();
   await ownerPage.getByText(wish, { exact: true }).waitFor();
-  await ownerPage.getByLabel('Viewer account ID').fill(collaborator.uid);
+  await ownerPage.getByRole('combobox', { name: /Share with/ }).selectOption({ label: 'Fictional collaborator' });
   await ownerPage.getByRole('button', { name: 'Share item', exact: true }).click();
-  await ownerPage.getByText('Item shared with that account.', { exact: true }).waitFor();
-  await sharing(memberPage);
-  await memberPage.getByRole('button', { name: 'Wishlists', exact: true }).click();
-  await memberPage.getByLabel('Wishlist owner’s account ID').fill(owner.uid);
-  await memberPage.getByRole('button', { name: 'Open wishlist', exact: true }).click();
+  await ownerPage.getByText('Item shared.', { exact: true }).waitFor();
+  const wishLink = await ownerPage.getByLabel('Shareable link').inputValue();
+  await memberPage.goto(wishLink, { waitUntil: 'domcontentloaded' });
   await memberPage.getByText(wish, { exact: true }).waitFor();
   await ownerPage.getByRole('button', { name: 'Revoke access', exact: true }).click();
   await ownerPage.getByText('Shared copy removed.', { exact: true }).waitFor();
-  await memberPage.getByLabel('Wishlist owner’s account ID').fill(owner.uid);
-  await memberPage.getByRole('button', { name: 'Open wishlist', exact: true }).click();
   await memberPage.getByText('There are no items shared with you.', { exact: true }).waitFor();
-  console.log('PASS wishlist create, share, view and revoke');
+  console.log('PASS linked placeholder, choose person, wishlist share link and live revocation');
+
+  await memberPage.getByRole('button', { name: 'Search workspace', exact: true }).click();
+  await memberPage.getByRole('searchbox', { name: 'Search', exact: true }).fill('test shared');
+  await memberPage.getByRole('button', { name: new RegExp(gift) }).click();
+  await memberPage.getByText(gift, { exact: true }).waitFor();
+  assert.ok(await memberPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  console.log('PASS combined mobile search opens the private shopping result');
+
+  await sharing(memberPage);
+  await selectCircle(memberPage, circleName);
+  await memberPage.getByRole('button', { name: gift, exact: true }).click();
+  await memberPage.getByRole('heading', { name: gift, exact: true }).waitFor();
+  await ownerPage.getByRole('button', { name: 'Circles', exact: true }).click();
+  await selectCircle(ownerPage, circleName);
+  await ownerPage.getByText('Circle members (2)', { exact: true }).click();
+  await ownerPage.getByRole('button', { name: 'Revoke', exact: true }).click();
+  await memberPage.getByRole('heading', { name: gift, exact: true }).waitFor({ state: 'detached' });
+  await memberPage.getByRole('button', { name: circleName, exact: true }).waitFor({ state: 'detached' });
+  await memberPage.setViewportSize({ width: 320, height: 700 });
+  await memberPage.getByRole('button', { name: 'Home', exact: true }).click();
+  await memberPage.getByLabel('Capture a product link').waitFor();
+  assert.ok(await memberPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  console.log('PASS active circle revocation clears the view and Home fits a 320 px screen');
 
   await ownerPage.getByRole('button', { name: 'Events', exact: true }).click();
   await ownerPage.getByRole('button', { name: 'New event', exact: true }).click();

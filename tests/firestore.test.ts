@@ -456,7 +456,7 @@ test('access requests and guardian roles do not allow self-grants or leak privat
   const owner = db('owner');
   const requester = db('applicant');
   const request = doc(requester, circlePath, 'accessRequests', 'applicant');
-  await assertSucceeds(setDoc(request, { uid: 'applicant', displayName: 'Test applicant', createdAt: serverTimestamp() }));
+  await assertSucceeds(setDoc(request, { uid: 'applicant', displayName: 'Test applicant', email: 'applicant@example.invalid', createdAt: serverTimestamp() }));
   await assertFails(getDoc(doc(requester, circlePath)));
   await assertFails(getDocs(collection(db('reader'), circlePath, 'accessRequests')));
   await assertFails(setDoc(doc(requester, circlePath, 'members', 'applicant'), {
@@ -487,4 +487,86 @@ test('private inbox stores editable product details without a recipient or event
   await assertSucceeds(updateDoc(ref, { availability: 'Backorder', updatedAt: serverTimestamp() }));
   await assertFails(updateDoc(ref, { productCategory: ['Homeware'], updatedAt: serverTimestamp() }));
   await assertFails(getDoc(doc(db('other'), ref.path)));
+});
+
+test('circle history is queryable by future members without exposing excluded UIDs or comments', async () => {
+  const { circleAudienceBounds, circleAudienceFilters } = await import('../src/services/circleAudience');
+  await seedCircle();
+  const owner = db('owner');
+  const gift = doc(owner, circlePath, 'sharedIdeas', 'history');
+  const recipients = ['extra0', 'recipient'];
+  const data = { ...shared, id: 'history', recipientUserIds: recipients, audienceMode: 'circle' };
+  const coverage = circleAudienceBounds(recipients);
+  await assertFails(setDoc(gift, { ...data, audienceBounds: { ...coverage, p1: '~' }, ...times() }));
+  await assertSucceeds(setDoc(gift, { ...data, audienceBounds: coverage, ...times() }));
+  const giftCreatedAt = (await getDoc(gift)).data()?.createdAt;
+  await assertSucceeds(setDoc(doc(owner, gift.path, 'comments/history'), {
+    ...discussion, id: 'history', authorUid: 'owner', giftId: 'history', giftCreatedAt, ...times(),
+  }));
+  const joined = db('new-member');
+  for (const [uid, client, expected] of [['new-member', joined, 1], ['recipient', db('recipient'), 0]] as const) {
+    if (uid === 'new-member') {
+      await assertFails(getDoc(doc(client, gift.path)));
+      await setDoc(doc(owner, circlePath, 'members', uid), { uid, circleId: 'c1', role: 'collaborator', joinedAt: serverTimestamp() });
+    }
+    const matches = await Promise.all(circleAudienceFilters(uid).map((filter) =>
+      assertSucceeds(getDocs(query(collection(client, circlePath, 'sharedIdeas'), filter)))));
+    assert.equal(matches.reduce((count, part) => count + part.size, 0), expected);
+  }
+  const comments = (client: ReturnType<typeof db>) => query(collection(client, gift.path, 'comments'),
+    where('moderatedRemoved', '==', false), where('giftCreatedAt', '==', giftCreatedAt));
+  await assertSucceeds(getDocs(comments(joined)));
+  await assertFails(getDocs(comments(db('recipient'))));
+  await deleteDoc(doc(owner, circlePath, 'members', 'new-member'));
+  await assertFails(getDocs(query(collection(joined, circlePath, 'sharedIdeas'), circleAudienceFilters('new-member')[0])));
+  await assertFails(getDocs(comments(joined)));
+});
+
+
+test('a registration link can bind only its verified invitee and cannot change or read private notes', async () => {
+  await seedCircle();
+  const owner = db('owner'), participant = db('recipient'), wrong = db('subject');
+  const source = 'users/owner/people/p1';
+  const invitePath = 'invitations/new-link';
+  await setDoc(doc(owner, source), { ...person, privateNotes: 'Private synthetic notes', ...times() });
+  await setDoc(doc(owner, invitePath), { id: 'new-link', inviterId: 'owner', inviterName: 'Test', inviteeEmail: 'recipient@example.invalid',
+    inviteType: 'register', placeholderPersonId: 'p1', grantsBoardAccess: false, status: 'pending', ...times() });
+  const acceptance = (client: ReturnType<typeof db>, uid: string, extras = {}) => {
+    const batch = writeBatch(client);
+    batch.update(doc(client, invitePath), { status: 'accepted', acceptedByUid: uid, updatedAt: serverTimestamp() });
+    batch.update(doc(client, source), { profileType: 'registered', linkedUserId: uid, registrationInviteId: 'new-link',
+      updatedAt: serverTimestamp(), ...extras });
+    return batch.commit();
+  };
+  await assertFails(acceptance(wrong, 'subject'));
+  await assertFails(acceptance(participant, 'recipient', { privateNotes: 'Attempted overwrite' }));
+  await assertSucceeds(acceptance(participant, 'recipient'));
+  await assertFails(getDoc(doc(participant, source)));
+  assert.equal((await getDoc(doc(owner, source))).data()?.privateNotes, 'Private synthetic notes');
+});
+
+test('widening a fixed audience preserves the recipient set and full-size coverage works', async () => {
+  const { circleAudienceBounds, circleAudienceFilters } = await import('../src/services/circleAudience');
+  const { deleteField } = await import('firebase/firestore');
+  await seedCircle();
+  const owner = db('owner');
+  const path = doc(owner, circlePath, 'sharedIdeas', 'legacy');
+  const recipients = ['recipient', 'extra0'];
+  await setDoc(path, { ...shared, id: 'legacy', recipientUserIds: recipients, viewerUids: ['owner'], ...times() });
+  await assertFails(getDoc(doc(db('reader'), path.path)));
+  const widen = (ids: string[]) => ({
+    recipientUserIds: ids, viewerUids: deleteField(), audienceMode: 'circle',
+    audienceBounds: circleAudienceBounds(ids), updatedAt: serverTimestamp(),
+  });
+  await assertFails(updateDoc(path, widen(['extra0'])));
+  await assertSucceeds(updateDoc(path, widen(recipients.toSorted())));
+  await assertSucceeds(getDoc(doc(db('reader'), path.path)));
+  await assertFails(getDoc(doc(db('recipient'), path.path)));
+
+  const atLimit = Array.from({ length: 8 }, (_, i) => `extra${i}`);
+  const max = doc(owner, circlePath, 'sharedIdeas', 'maximum');
+  await assertSucceeds(setDoc(max, { ...shared, id: 'maximum', recipientUserIds: atLimit,
+    audienceMode: 'circle', audienceBounds: circleAudienceBounds(atLimit), ...times() }));
+  const lastGap = circleAudienceFilters('reader').at(-1)!;
+  assert.equal((await getDocs(query(collection(db('reader'), circlePath, 'sharedIdeas'), lastGap))).size, 1);
 });

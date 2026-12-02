@@ -12,6 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { matchesSearch } from '../types/search';
 import { BudgetPanel } from './BudgetPanel';
 import { useApp } from '../contexts/AppContext';
 import {
@@ -31,8 +32,11 @@ import {
   type ShoppingItem,
 } from '../types/domain';
 
-export const ShoppingListView: React.FC = () => {
+export const ShoppingListView: React.FC<{ initialItemId?: string | null }> = ({ initialItemId }) => {
   const { firebaseUser, profile, shoppingItems, gifts, people, collections } = useApp();
+  const [selectedItemId, setSelectedItemId] = useState(initialItemId);
+  const [search, setSearch] = useState('');
+  const [sort, setSort] = useState<'recent' | 'name' | 'price'>('recent');
   const [groupBy, setGroupBy] = useState<'all' | 'store' | 'recipient'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'to_buy' | 'purchased' | 'wrapped'>('all');
   const [collectionFilter, setCollectionFilter] = useState('all');
@@ -69,15 +73,26 @@ export const ShoppingListView: React.FC = () => {
 
   const filteredItems = useMemo(() => {
     return shoppingItems.filter((item) => {
-      if (item.archived) return false;
+      if (selectedItemId && item.id !== selectedItemId) return false;
+      if (item.archived && item.id !== selectedItemId) return false;
+      if (!matchesSearch(search, item.name, item.notes, item.retailer, ...item.categories)) return false;
       if (statusFilter === 'to_buy' && item.purchased) return false;
       if (statusFilter === 'purchased' && !item.purchased) return false;
       if (statusFilter === 'wrapped' && !item.wrapped) return false;
       if (collectionFilter !== 'all' && !item.collectionIds.includes(collectionFilter)) return false;
       if (personFilter !== 'all' && !item.recipientIds.includes(personFilter)) return false;
       return true;
+    }).sort((a, b) => {
+      if (sort === 'name') return a.name.localeCompare(b.name);
+      if (sort === 'price') {
+        const first = computeShoppingItemTotal(a);
+        const second = computeShoppingItemTotal(b);
+        return Number(first === null) - Number(second === null) || a.currency.localeCompare(b.currency)
+          || (first ?? 0) - (second ?? 0);
+      }
+      return 0;
     });
-  }, [shoppingItems, statusFilter, collectionFilter, personFilter]);
+  }, [shoppingItems, statusFilter, collectionFilter, personFilter, search, sort, selectedItemId]);
 
   const currencyTotals = useMemo(
     () => summarizeShoppingCosts(filteredItems, preferredCurrency),
@@ -106,25 +121,18 @@ export const ShoppingListView: React.FC = () => {
         .map(([store, items]) => ({ key: store, title: store, items }));
     }
 
-    // By Recipient
-    const map = new Map<string, ShoppingItem[]>();
+    const map = new Map<string | null, ShoppingItem[]>();
     for (const item of visible) {
-      if (item.recipientIds.length === 0) {
-        const list = map.get('Unassigned') || [];
+      const recipients = item.recipientIds.length ? [...new Set(item.recipientIds)] : [null];
+      for (const id of recipients) {
+        const list = map.get(id) ?? [];
         list.push(item);
-        map.set('Unassigned', list);
-      } else {
-        for (const pid of item.recipientIds) {
-          const pName = personMap.get(pid)?.name || 'Person';
-          const list = map.get(pName) || [];
-          list.push(item);
-          map.set(pName, list);
-        }
+        map.set(id, list);
       }
     }
-    return Array.from(map.entries())
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([name, items]) => ({ key: name, title: name, items }));
+    return Array.from(map.entries()).map(([id, items]) => ({
+      key: id ?? 'unassigned', title: id ? personMap.get(id)?.name ?? 'Former recipient' : 'Unassigned', items,
+    })).sort((a, b) => a.title.localeCompare(b.title));
   }, [filteredItems, groupBy, collapsePurchased, personMap]);
 
   const purchasedCollapsedCount = useMemo(
@@ -355,6 +363,16 @@ export const ShoppingListView: React.FC = () => {
         </div>
       )}
 
+      <div className="flex flex-wrap gap-2">
+        {selectedItemId && <button type="button" className="rounded-xl border border-[var(--uw-border)] p-2 text-sm"
+          onClick={() => setSelectedItemId(null)}>Show all shopping</button>}
+        <input type="search" aria-label="Search shopping" value={search} onChange={(event) => setSearch(event.target.value)}
+          placeholder="Find an item, store or note" className="min-w-0 flex-1 rounded-xl border border-[var(--uw-border)] bg-[var(--uw-surface)] px-3 py-2 text-sm" />
+        <select aria-label="Sort shopping" value={sort} onChange={(event) => setSort(event.target.value as typeof sort)}
+          className="rounded-xl border border-[var(--uw-border)] bg-[var(--uw-surface)] px-3 py-2 text-sm">
+          <option value="recent">Recent</option><option value="name">Name</option><option value="price">Price by currency</option>
+        </select>
+      </div>
       {/* Grouping & Filters */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -395,7 +413,7 @@ export const ShoppingListView: React.FC = () => {
           </button>
         </div>
 
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-3 gap-2 [&>select]:min-w-0">
           <select
             aria-label="Filter shopping by status"
             value={statusFilter}

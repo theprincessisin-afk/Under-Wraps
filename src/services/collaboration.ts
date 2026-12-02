@@ -1,7 +1,8 @@
 import {
-  collection, deleteDoc, doc, getDocFromServer, getDocsFromServer, onSnapshot, query, runTransaction,
+  collection, deleteDoc, deleteField, doc, getDocFromServer, getDocsFromServer, onSnapshot, query, runTransaction,
   serverTimestamp, setDoc, updateDoc, where, writeBatch, type Timestamp, type Query,
 } from 'firebase/firestore';
+import { circleAudienceBounds, circleAudienceFilters } from './circleAudience';
 import { auth, db } from '../lib/firebase';
 import { FIELD_LIMITS, makeId, type PersonReferenceInfo } from '../types/domain';
 
@@ -15,7 +16,7 @@ export interface Circle {
   archived: boolean;
 }
 export interface Member { uid: string; role: 'creator' | 'collaborator' | 'adult_guardian' }
-export interface AccessRequest { uid: string; displayName: string }
+export interface AccessRequest { uid: string; displayName: string; email?: string }
 export interface Invitation {
   id: string;
   inviterId: string;
@@ -35,7 +36,8 @@ export interface SharedIdea {
   currency: string;
   suggestedPrice?: number | null;
   recipientUserIds: string[];
-  viewerUids: string[];
+  audienceMode?: 'circle';
+  viewerUids?: string[];
   createdAt: Timestamp;
 }
 export interface Comment { id: string; authorName: string; body: string }
@@ -102,18 +104,21 @@ export function watchCircleMembership(uid: string, circle: Circle, revoked: () =
 
 export async function listCircleDetails(uid: string, circle: Circle) {
   account(uid);
-  const [members, gifts, requests] = await Promise.all([
+  const ideas = collection(circleRef(circle.id), 'sharedIdeas');
+  const [members, legacyGifts, householdGifts, requests] = await Promise.all([
     rows<Member>(collection(circleRef(circle.id), 'members')),
-    rows<SharedIdea>(query(collection(circleRef(circle.id), 'sharedIdeas'), where('viewerUids', 'array-contains', uid))),
+    rows<SharedIdea>(query(ideas, where('viewerUids', 'array-contains', uid))),
+    Promise.all(circleAudienceFilters(uid).map((filter) => rows<SharedIdea>(query(ideas, filter)))).then((parts) => parts.flat()),
     uid === circle.createdByUid ? rows<AccessRequest>(collection(circleRef(circle.id), 'accessRequests')) : Promise.resolve([]),
   ]);
+  const gifts = [...legacyGifts, ...householdGifts].sort((a, b) => b.createdAt.toMillis() - a.createdAt.toMillis());
   return { members, gifts, requests };
 }
 
 export async function requestCircleAccess(uid: string, code: string) {
   const user = account(uid);
   await setDoc(doc(circleRef(id(code)), 'accessRequests', uid), {
-    uid, displayName: (user.displayName || 'Under Wraps user').slice(0, 120), createdAt: serverTimestamp(),
+    uid, displayName: (user.displayName || 'Under Wraps user').slice(0, 120), email: user.email, createdAt: serverTimestamp(),
   });
 }
 export async function decideAccess(uid: string, circleId: string, requester: string, approve: boolean) {
@@ -172,7 +177,20 @@ export async function sendInvitation(uid: string, email: string, target: { circl
     inviteeEmail: email.trim(), inviteType: 'circleId' in target ? 'circle' : 'register',
     grantsBoardAccess: false, status: 'pending', ...target, ...timestamps(),
   });
+  return invitationId;
 }
+
+export async function revokeInvitation(uid: string, invitationId: string) {
+  account(uid);
+  await updateDoc(doc(db, 'invitations', id(invitationId)), { status: 'revoked', updatedAt: serverTimestamp() });
+}
+
+export async function readInvitation(uid: string, invitationId: string) {
+  account(uid);
+  const snapshot = await getDocFromServer(doc(db, 'invitations', id(invitationId)));
+  return snapshot.exists() ? snapshot.data() as Invitation : null;
+}
+
 export async function decideInvitation(uid: string, invitation: Invitation, accept: boolean) {
   account(uid);
   const batch = writeBatch(db);
@@ -186,6 +204,11 @@ export async function decideInvitation(uid: string, invitation: Invitation, acce
     });
     batch.set(linkRef(circleId, uid), { circleId });
   }
+  if (accept && invitation.inviteType === 'register' && invitation.placeholderPersonId) {
+    batch.update(doc(db, 'users', invitation.inviterId, 'people', invitation.placeholderPersonId), {
+      linkedUserId: uid, profileType: 'registered', registrationInviteId: invitation.id, updatedAt: serverTimestamp(),
+    });
+  }
   await batch.commit();
 }
 export async function linkPlaceholder(uid: string, invitation: Invitation) {
@@ -197,56 +220,57 @@ export async function linkPlaceholder(uid: string, invitation: Invitation) {
   });
 }
 
-async function circleExclusions(uid: string, circle: Circle, additional: string[]) {
-  const excluded = new Set<string>(additional);
-  if (circle.subjectUserId) excluded.add(circle.subjectUserId);
-  if (circle.subjectPersonId && circle.createdByUid === uid) {
-    const person = await getDocFromServer(doc(db, 'users', uid, 'people', circle.subjectPersonId));
-    const linked = person.data()?.linkedUserId;
-    if (typeof linked === 'string') excluded.add(linked);
-  }
-  return excluded;
-}
-export async function publishSharedIdea(uid: string, circle: Circle, members: Member[], input: {
-  name: string; description: string; recipientIds: string; currency: string; suggestedPrice: number | null;
+export async function publishSharedIdea(uid: string, circle: Circle, input: {
+  name: string; description: string; recipientIds: string[]; currency: string; suggestedPrice: number | null;
 }) {
   account(uid);
   const giftId = makeId('shared');
-  const recipientUserIds = input.recipientIds.split(/[\s,]+/).filter(Boolean).map(id);
+  const recipientUserIds = [...new Set(input.recipientIds.map(id))].sort();
   const maxRecipients = circle.subjectPersonId ? 7 : 8;
-  if (new Set(recipientUserIds).size !== recipientUserIds.length || recipientUserIds.length > maxRecipients) {
-    throw new Error(`Use up to ${maxRecipients} distinct account IDs.`);
-  }
+  if (recipientUserIds.length > maxRecipients) throw new Error(`Choose up to ${maxRecipients} additional recipients.`);
   if (recipientUserIds.includes(uid)) throw new Error('A recipient cannot publish their own surprise gift.');
-  const excluded = await circleExclusions(uid, circle, recipientUserIds);
-  account(uid);
-  const viewerUids = [uid, ...members.map((member) => member.uid).filter((member) => member !== uid && !excluded.has(member))];
-  if (viewerUids.length > 20) throw new Error('Shared ideas support up to 20 viewers.');
   await setDoc(ideaRef(circle, giftId), {
     id: giftId, circleId: circle.id, authorUid: uid, subjectUserId: circle.subjectUserId ?? null,
-    recipientUserIds, viewerUids, memberUids: [], name: input.name.trim(), description: input.description.trim(),
+    recipientUserIds, audienceMode: 'circle', audienceBounds: circleAudienceBounds(recipientUserIds),
+    memberUids: [], name: input.name.trim(), description: input.description.trim(),
     categories: [], currency: input.currency, quantity: 1, suggestedPrice: input.suggestedPrice,
     isSharedGift: true, status: 'idea', ...timestamps(),
   });
 }
-export async function refreshIdeaAudience(uid: string, circle: Circle, gift: SharedIdea, members: Member[]) {
-  account(uid);
-  const excluded = await circleExclusions(uid, circle, gift.recipientUserIds);
+
+export async function enableCircleAudience(uid: string, circle: Circle, gift: SharedIdea) {
   account(uid);
   await updateDoc(ideaRef(circle, gift.id), {
-    viewerUids: members.map((member) => member.uid).filter((member) => !excluded.has(member)),
+    viewerUids: deleteField(),
+    recipientUserIds: [...gift.recipientUserIds].sort(),
+    audienceMode: 'circle', audienceBounds: circleAudienceBounds(gift.recipientUserIds),
     updatedAt: serverTimestamp(),
   });
 }
-export async function listIdeaDetails(uid: string, circle: Circle, gift: SharedIdea) {
+
+export function watchIdeaDetails(uid: string, circle: Circle, gift: SharedIdea,
+  received: (details: { comments: Comment[]; coordination: Coordination | null }) => void,
+  unavailable: () => void,
+) {
   account(uid);
-  const [comments, state] = await Promise.all([
-    rows<Comment>(query(collection(ideaRef(circle, gift.id), 'comments'),
-      where('giftCreatedAt', '==', gift.createdAt), where('moderatedRemoved', '==', false))),
-    getDocFromServer(coordinationRef(circle, gift)),
-  ]);
-  return { comments, coordination: state.exists() ? state.data() as Coordination : null };
+  let comments: Comment[] | undefined;
+  let coordination: Coordination | null | undefined;
+  const ready = () => { if (comments && coordination !== undefined) received({ comments, coordination }); };
+  const opts = { includeMetadataChanges: true };
+  const unwatchComments = onSnapshot(query(collection(ideaRef(circle, gift.id), 'comments'),
+    where('giftCreatedAt', '==', gift.createdAt), where('moderatedRemoved', '==', false)), opts, (snapshot) => {
+    if (snapshot.metadata.fromCache) return;
+    comments = snapshot.docs.map((entry) => entry.data() as Comment);
+    ready();
+  }, unavailable);
+  const unwatchCoordination = onSnapshot(coordinationRef(circle, gift), opts, (snapshot) => {
+    if (snapshot.metadata.fromCache) return;
+    coordination = snapshot.exists() ? snapshot.data() as Coordination : null;
+    ready();
+  }, unavailable);
+  return () => { unwatchComments(); unwatchCoordination(); };
 }
+
 export async function addIdeaComment(uid: string, circle: Circle, gift: SharedIdea, body: string) {
   const user = account(uid);
   const commentId = makeId('comment');
@@ -294,6 +318,14 @@ export async function listWishlist(uid: string, owner = uid) {
   account(uid);
   return rows<WishlistItem>(owner === uid ? privateWishlist(uid) : sharedWishlist(id(owner), uid));
 }
+export function watchSharedWishlist(uid: string, owner: string, receive: (items: WishlistItem[]) => void, unavailable: () => void) {
+  account(uid);
+  if (uid === owner) { receive([]); return () => {}; }
+  return onSnapshot(sharedWishlist(id(owner), uid), { includeMetadataChanges: true }, (snapshot) => {
+    if (!snapshot.metadata.fromCache) receive(snapshot.docs.map((entry) => entry.data() as WishlistItem));
+  }, unavailable);
+}
+
 export async function saveWishlistIdea(uid: string, input: { name: string; url: string | null; notes: string; currency: string }) {
   account(uid);
   const itemId = makeId('wish');

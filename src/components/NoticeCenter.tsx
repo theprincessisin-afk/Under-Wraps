@@ -2,9 +2,10 @@ import { useState } from 'react';
 import { Bell } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { listAccessRequests, listCircles, listInvitations } from '../services/collaboration';
+import type { SharingEntry } from '../types/sharingLinks';
 import { nextAnnualDate } from '../types/planning';
 
-export function NoticeCenter({ openSharing }: { openSharing: () => void }) {
+export function NoticeCenter({ openSharing, openPeople }: { openSharing: (entry: SharingEntry) => void; openPeople: () => void }) {
   const { firebaseUser, profile, people } = useApp();
   const [open, setOpen] = useState(false);
   const [counts, setCounts] = useState<{ invites: number; requests: number; links: number } | null>(null);
@@ -53,13 +54,19 @@ export function NoticeCenter({ openSharing }: { openSharing: () => void }) {
     {open && <div className="absolute right-0 top-full z-40 mt-2 w-56 rounded-xl border border-[var(--uw-border)] bg-[var(--uw-surface)] p-3 text-sm shadow-lg">
       <h2 className="font-bold">Notifications</h2>
       {error ? <p role="status">Could not load all updates.</p> : !counts ? <p role="status">Checking for updates…</p> : <>
-        {counts.invites > 0 && <p>Pending invitations · {counts.invites}</p>}
-        {counts.requests > 0 && <p>Access requests · {counts.requests}</p>}
-        {counts.links > 0 && <p>Account links ready · {counts.links}</p>}
-        {birthdays > 0 && <p>Birthdays in the next week · {birthdays}</p>}
+        {counts.invites > 0 && <button type="button" className="block min-h-10 text-left underline" onClick={() => {
+          setOpen(false); openSharing({ kind: 'invitations' });
+        }}>Review {counts.invites} pending {counts.invites === 1 ? 'invitation' : 'invitations'}</button>}
+        {counts.requests > 0 && <button type="button" className="block min-h-10 text-left underline" onClick={() => {
+          setOpen(false); openSharing({ kind: 'circles' });
+        }}>Review {counts.requests} access {counts.requests === 1 ? 'request' : 'requests'}</button>}
+        {counts.links > 0 && <button type="button" className="block min-h-10 text-left underline" onClick={() => {
+          setOpen(false); openSharing({ kind: 'invitations' });
+        }}>Finish {counts.links} account {counts.links === 1 ? 'link' : 'links'}</button>}
+        {birthdays > 0 && <button type="button" className="block min-h-10 text-left underline" onClick={() => {
+          setOpen(false); openPeople();
+        }}>{birthdays} {birthdays === 1 ? 'birthday' : 'birthdays'} this week</button>}
         {!counts.invites && !counts.requests && !counts.links && !birthdays && <p>You’re up to date.</p>}
-        {(counts.invites > 0 || counts.requests > 0 || counts.links > 0) && <button type="button" className="mt-2 font-semibold underline"
-          onClick={() => { setOpen(false); openSharing(); }}>Open Sharing</button>}
       </>}
     </div>}
   </div>;

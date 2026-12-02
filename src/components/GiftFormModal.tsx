@@ -53,11 +53,19 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [lookup, setLookup] = useState('');
   const [retry, setRetry] = useState(0);
+  const dialog = useRef<HTMLDialogElement>(null);
   const touched = useRef(new Set<keyof ProductMetadata>());
   const extracted = useRef(new Set<keyof ProductMetadata>());
   const previousUrl = useRef('');
   const preferredCurrency = profile?.preferredCurrency || 'NZD';
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open || !firebaseUser) return;
+    const element = dialog.current;
+    if (element && !element.open) element.showModal();
+    return () => { if (element?.open) element.close(); };
+  }, [open, firebaseUser]);
 
   const activePeople = useMemo(() => people.filter((p) => !p.archived), [people]);
   const activeCollections = useMemo(() => collections.filter((c) => !c.archived), [collections]);
@@ -269,10 +277,11 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-sm p-0 sm:p-4">
+    <dialog ref={dialog} aria-labelledby="gift-form-title" onCancel={(event) => { event.preventDefault(); onClose(); }}
+      className="fixed inset-0 m-0 h-full max-h-none w-full max-w-none items-end justify-center bg-transparent p-0 text-[var(--uw-text)] backdrop:bg-black/50 open:flex sm:items-center sm:p-4">
       <div className="w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-[var(--uw-surface)] border border-[var(--uw-border)] shadow-xl text-[var(--uw-text)]">
         <div className="sticky top-0 z-10 flex items-center justify-between px-6 py-4 bg-[var(--uw-surface)] border-b border-[var(--uw-border)]">
-          <h2 className="text-lg font-bold">
+          <h2 id="gift-form-title" className="text-lg font-bold">
             {editingGift ? 'Edit gift idea' : 'Add gift idea'}
           </h2>
           <button
@@ -289,7 +298,7 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
           <div className="space-y-2">
             <label className="block text-sm font-semibold" htmlFor="gift-url">Product URL</label>
             <div className="flex flex-wrap gap-2">
-              <input id="gift-url" type="url" maxLength={2000} value={url} onChange={(event) => setUrl(event.target.value)}
+              <input id="gift-url" autoFocus={!editingGift} type="url" maxLength={2000} value={url} onChange={(event) => setUrl(event.target.value)}
                 placeholder="Paste a product link"
                 className="min-w-0 flex-1 rounded-xl border border-[var(--uw-border)] bg-[var(--uw-bg)] px-3.5 py-2.5 text-sm" />
               <button type="button" onClick={() => setRetry((attempt) => attempt + 1)} disabled={!canSaveLink}
@@ -623,6 +632,6 @@ export const GiftFormModal: React.FC<GiftFormModalProps> = ({
           </div>
         </form>
       </div>
-    </div>
+    </dialog>
   );
 };
