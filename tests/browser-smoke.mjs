@@ -176,17 +176,45 @@ try {
   await ownerPage.getByRole('heading', { name: /Synthetic event budget/ }).waitFor();
 
   const capture = new URL(origin);
-  capture.searchParams.set('captureUrl', 'https://merchant.example.invalid/products/test-ceramic-mug');
+  const merchant = 'https://merchant.example.invalid/products/test-ceramic-mug';
+  const deniedMerchant = 'https://blocked.example.invalid/product';
+  let publishMetadata;
+  const ready = new Promise((resolve) => { publishMetadata = resolve; });
+  await ownerPage.route(merchant, async (route) => {
+    await ready;
+    await route.fulfill({ headers: { 'access-control-allow-origin': '*' }, contentType: 'text/html',
+      body: '<script type="application/ld+json">' + JSON.stringify({
+        '@type': 'Product', name: 'Test ceramic mug', category: 'Kitchenware', description: 'Handmade stoneware',
+        image: '/mug.jpg', offers: { price: '32.50', priceCurrency: 'NZD', availability: 'InStock', seller: { name: 'Test merchant' } },
+      }) + '</script>' });
+  });
+  capture.searchParams.set('captureUrl', merchant);
   await ownerPage.goto(capture.href, { waitUntil: 'domcontentloaded' });
   await ownerPage.locator('#gift-name').waitFor();
-  assert.equal(await ownerPage.locator('#gift-name').inputValue(), 'Test ceramic mug');
-  assert.equal(await ownerPage.locator('#gift-retailer').inputValue(), 'merchant.example.invalid');
+  await ownerPage.locator('#gift-name').fill('My renamed mug');
+  publishMetadata();
+  await ownerPage.getByText(/Product details added/).waitFor();
+  assert.equal(await ownerPage.locator('#gift-name').inputValue(), 'My renamed mug');
+  assert.equal(await ownerPage.locator('#gift-retailer').inputValue(), 'Test merchant');
+  assert.equal(await ownerPage.locator('#gift-photo').inputValue(), 'https://merchant.example.invalid/mug.jpg');
+  assert.equal(await ownerPage.locator('#gift-price').inputValue(), '32.5');
+  assert.equal(await ownerPage.locator('#gift-currency').inputValue(), 'NZD');
+  assert.equal(await ownerPage.getByLabel('Product category', { exact: true }).inputValue(), 'Kitchenware');
+  assert.equal(await ownerPage.getByLabel('Availability', { exact: true }).inputValue(), 'In stock');
   assert.equal(new URL(ownerPage.url()).searchParams.has('captureUrl'), false);
-  await ownerPage.getByRole('button', { name: 'Save gift idea', exact: true }).click();
+  await ownerPage.getByRole('button', { name: 'Save to inbox', exact: true }).click();
   await ownerPage.locator('#gift-name').waitFor({ state: 'detached' });
   await ownerPage.getByRole('button', { name: 'Ideas', exact: true }).click();
-  await ownerPage.getByText('Test ceramic mug', { exact: true }).waitFor();
-  console.log('PASS annual event reuse, event budget and incoming product-link capture');
+  await ownerPage.getByText('My renamed mug', { exact: true }).waitFor();
+
+  await ownerPage.getByRole('button', { name: 'Add gift', exact: true }).first().click();
+  await ownerPage.getByLabel('Product URL', { exact: true }).fill(deniedMerchant);
+  await ownerPage.getByText(/Could not read product details/).waitFor();
+  assert.equal(await ownerPage.locator('#gift-name').inputValue(), '');
+  assert.equal(await ownerPage.getByLabel('Product URL', { exact: true }).inputValue(), deniedMerchant);
+  await ownerPage.getByRole('button', { name: 'Save to inbox', exact: true }).click();
+  await ownerPage.getByText(deniedMerchant, { exact: true }).waitFor();
+  console.log('PASS event reuse, budget, URL metadata, manual edit preservation and link-only fallback');
 
   await ownerPage.getByRole('button', { name: 'Settings', exact: true }).click();
   await ownerPage.getByRole('button', { name: 'Sign out', exact: true }).click();

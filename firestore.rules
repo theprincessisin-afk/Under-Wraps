@@ -181,7 +181,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'ownerId', 'createdByUid', 'name', 'description', 'photoUrl', 'url',
           'isInbox', 'recipientIds', 'recipientUserIds', 'collectionIds', 'categories',
-          'suggestedPrice', 'currency', 'retailer', 'branch', 'notes', 'quantity',
+          'suggestedPrice', 'productCategory', 'availability', 'currency', 'retailer', 'branch', 'notes', 'quantity',
           'isSharedGift', 'status', 'visibility', 'circleId', 'isWishlistItem',
           'archived', 'carriedForwardFromId', 'createdAt', 'updatedAt'
         ])
@@ -201,6 +201,8 @@ service cloud.firestore {
         && (data.isInbox
           ? (data.recipientIds.size() == 0 && data.retailer is string && data.retailer.matches('.*[^[:space:]].*'))
           : data.recipientIds.size() >= 1)
+        && isValidOptionalString(data, 'productCategory', 120)
+        && isValidOptionalString(data, 'availability', 120)
         && isValidOptionalNumber(data, 'suggestedPrice', 0, 1000000)
         && isValidCurrency(data.currency)
         && isValidOptionalString(data, 'retailer', 120)
@@ -602,7 +604,7 @@ service cloud.firestore {
           && (
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'description', 'photoUrl', 'url', 'isInbox', 'recipientIds',
-              'collectionIds', 'categories', 'suggestedPrice',
+              'collectionIds', 'categories', 'suggestedPrice', 'productCategory', 'availability',
               'currency', 'retailer', 'branch', 'notes', 'quantity', 'isSharedGift', 'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||

@@ -23,7 +23,7 @@ Vite listens on port 3000. By default the application uses the checked-in Fireba
 | Wishlists | Create private wishlist items. Share individual items with selected account IDs, revoke the copies, and view items somebody shared directly with you. Gift claims, spending and shopping changes never flow back into the owner's wishlist. |
 | Shopping | Track purchases and wrapping, adjust personal contributions and prices, and set event, person or group budgets. Allocate known amounts across recipients without counting a shared gift multiple times. |
 | Events | View upcoming annual events and birthdays. Reuse an event for its next occurrence, optionally carrying unpurchased ideas forward as fresh ideas. The original event retains purchase history. |
-| Capture | Save a link to the Ideas Inbox. **Fill from link** suggests a retailer and title from the URL, and retailer autocomplete uses past ideas and shopping items. The installed PWA accepts shared web links on platforms that support the Web Share Target API. |
+| Capture | Paste a product URL in Add gift. Editable metadata fills automatically when the retailer allows it. Save directly to the private inbox while details are still loading or complete them later. Retailer autocomplete uses past ideas and shopping items. The installed PWA accepts shared web links on platforms that support the Web Share Target API. |
 | Notifications | Open the in-app notification panel for counts of invitations, access requests, accepted placeholder links and upcoming birthdays. The panel omits gift names and prices. |
 
 ## Verification
@@ -62,7 +62,7 @@ Run those commands in separate terminals. The browser test requires Chromium, wi
 | Shopping and financial correctness | Concurrent emulator clients produced one ordinary claim, and explicit repeats, release and purchase changes produced the expected displayed status. Unit tests covered contributions, single-count shared gifts, currency separation, unknown prices and scoped allocations. Chromium saved a private joint contribution and event budget. |
 | Everyday workflows | Chromium exercised wishlist creation, direct sharing and revocation, recurring event reuse, product-link capture and a 390 px layout. The build generated a standalone PWA manifest, share target and network-only service worker. |
 
-Six unit tests and 19 Firestore emulator tests passed. TypeScript, the frozen dependency install, the production build, and the signed-in browser workflow suite also passed. Firestore tests used the official Cloud SDK Firestore emulator 1.23.0 with Java 25. The build still reports a Vite configuration deprecation and a large JavaScript chunk. Browser-native install and Google OAuth against the live project were outside the test scope.
+Eight unit tests and 20 Firestore emulator tests passed. TypeScript, the frozen dependency install, the production build, and the signed-in browser workflow suite also passed. Firestore tests used the official Cloud SDK Firestore emulator 1.23.0 with Java 25. The build still reports a Vite configuration deprecation and a large JavaScript chunk. Browser-native install and Google OAuth against the live project were outside the test scope.
 
 ## Architecture and privacy
 
@@ -79,7 +79,7 @@ Six unit tests and 19 Firestore emulator tests passed. TypeScript, the frozen de
 - Existing `sharedGifts` and flat discussions keep their legacy access paths. The new UI uses `sharedIdeas`. Legacy linked comments without a trusted parent timestamp remain hidden. No migration of live data was run. Revocation and moderation prevent future server access and cannot remove content previously seen. Removed comments and orphaned child documents require an administrator's retention policy.
 - A linked placeholder can be archived. Client deletion is blocked so replacing its ID cannot remove a surprise-circle exclusion. Full Firebase Auth account deletion and recursive data erasure are separate work.
 - Joint coordination tracks participation, not payments or other members' amounts. A shopping copy is independent and remains in the shopper's account after shared coordination ends.
-- URL capture derives retailer and title locally. It does not fetch merchant pages, scrape prices or bypass CORS. Some URLs need a title entered manually.
+- The browser reads public product metadata directly using JSON-LD and Open Graph when the retailer allows cross-origin requests. No proxy, paid API, merchant login, or live stock check is used. Redirects, retailer CORS restrictions, client-rendered pages and ambiguous offers can leave fields blank. A link-only save uses the URL as its label and its host as the source. Price amounts without an unambiguous currency stay blank.
 - Firebase Spark quotas and the eligibility of the existing database determine whether operation stays free. No server, Cloud Functions, paid API, paid push service or billing change was added. Rules' dependent reads and normal Firebase use consume quota.
 
 ## Deployment handoff

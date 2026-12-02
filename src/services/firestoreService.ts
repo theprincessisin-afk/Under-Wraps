@@ -258,7 +258,7 @@ export async function reuseEventWithIdeas(uid: string, input: CollectionInput, s
       id: giftId, ownerId: uid, createdByUid: uid, name: source.name,
       description: source.description ?? null, photoUrl: source.photoUrl ?? null, url: source.url ?? null,
       isInbox: false, recipientIds: source.recipientIds, recipientUserIds: [], collectionIds: [eventId],
-      categories: source.categories, suggestedPrice: source.suggestedPrice ?? null, currency: source.currency,
+      categories: source.categories, productCategory: source.productCategory ?? null, availability: source.availability ?? null, suggestedPrice: source.suggestedPrice ?? null, currency: source.currency,
       retailer: source.retailer ?? null, branch: source.branch ?? null, notes: source.notes ?? null,
       quantity: source.isSharedGift ? 1 : source.quantity, isSharedGift: source.isSharedGift,
       status: 'idea', visibility: 'private', isWishlistItem: false, archived: false,
@@ -322,6 +322,8 @@ export interface GiftInput {
   recipientIds: string[];
   collectionIds: string[];
   categories: string[];
+  productCategory?: string | null;
+  availability?: string | null;
   suggestedPrice?: number | null;
   currency: string;
   retailer?: string | null;
@@ -360,6 +362,8 @@ export async function createGift(uid: string, input: GiftInput): Promise<string>
       collectionIds: input.collectionIds.slice(0, FIELD_LIMITS.COLLECTIONS_MAX),
       categories: input.categories.slice(0, FIELD_LIMITS.CATEGORIES_MAX),
       suggestedPrice: cleanPrice,
+      productCategory: clampStr(input.productCategory, 120),
+      availability: clampStr(input.availability, 120),
       currency: input.currency.toUpperCase().slice(0, 3),
       retailer: clampStr(input.retailer, FIELD_LIMITS.RETAILER_MAX),
       branch: clampStr(input.branch, FIELD_LIMITS.BRANCH_MAX),
@@ -433,6 +437,8 @@ export async function updateGift(
     if (input.recipientIds !== undefined) payload.recipientIds = input.recipientIds.slice(0, FIELD_LIMITS.RECIPIENTS_MAX);
     if (input.collectionIds !== undefined) payload.collectionIds = input.collectionIds.slice(0, FIELD_LIMITS.COLLECTIONS_MAX);
     if (input.categories !== undefined) payload.categories = input.categories.slice(0, FIELD_LIMITS.CATEGORIES_MAX);
+    if (input.productCategory !== undefined) payload.productCategory = clampStr(input.productCategory, 120);
+    if (input.availability !== undefined) payload.availability = clampStr(input.availability, 120);
     if (input.suggestedPrice !== undefined) {
       payload.suggestedPrice =
         input.suggestedPrice !== null && !Number.isNaN(input.suggestedPrice)

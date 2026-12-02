@@ -1,4 +1,4 @@
-import { computeShoppingItemTotal, getManualEquivalent, sanitizeExternalUrl, type ShoppingItem } from './domain';
+import { computeShoppingItemTotal, getManualEquivalent, type ShoppingItem } from './domain';
 
 export interface BudgetInput {
   label: string;
@@ -51,19 +51,4 @@ export function nextAnnualDate(value: string, after: Date): string | null {
   let next = dateFor(Math.max(year, today.getFullYear()));
   if (next < today) next = dateFor(next.getFullYear() + 1);
   return [next.getFullYear(), next.getMonth() + 1, next.getDate()].map((part) => String(part).padStart(2, '0')).join('-');
-}
-
-export function extractProductLink(raw: string) {
-  const url = sanitizeExternalUrl(raw);
-  if (!url || url.length > 2000) return null;
-  const parsed = new URL(url);
-  if (parsed.username || parsed.password) return null;
-  const retailer = parsed.hostname.replace(/^www\./i, '');
-  const segment = parsed.pathname.split('/').filter(Boolean).at(-1) ?? '';
-  let decoded = segment;
-  try { decoded = decodeURIComponent(segment); } catch { /* Preserve a malformed escape as text. */ }
-  const slug = decoded.replace(/\.(html?|aspx|php)$/i, '').replace(/[-_]+/g, ' ').trim();
-  const title = /\p{L}/u.test(slug) && !/^(product|item|products|shop|buy)$/i.test(slug)
-    ? slug[0].toUpperCase() + slug.slice(1) : '';
-  return { url, retailer: retailer.slice(0, 120), title: title.slice(0, 200) };
 }

@@ -138,6 +138,8 @@ export interface GiftIdea {
   recipientUserIds: string[];
   collectionIds: string[];
   categories: string[];
+  productCategory?: string | null;
+  availability?: string | null;
   suggestedPrice?: number | null;
   currency: string;
   retailer?: string | null;
@@ -191,6 +193,17 @@ export interface ShoppingItem {
   purchasedAt?: Timestamp | null;
   createdAt: Timestamp;
   updatedAt: Timestamp;
+}
+
+export function productUrl(raw: string, base?: string): string | undefined {
+  if (!raw.trim() || raw.length > FIELD_LIMITS.URL_MAX) return undefined;
+  try {
+    const url = new URL(raw.trim(), base);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return undefined;
+    return url.href.length <= FIELD_LIMITS.URL_MAX ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function sanitizeExternalUrl(rawUrl?: string | null): string | null {

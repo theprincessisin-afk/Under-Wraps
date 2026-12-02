@@ -82,6 +82,8 @@
         "recipientUserIds": { "type": "array" },
         "collectionIds": { "type": "array" },
         "categories": { "type": "array" },
+        "productCategory": { "type": "string", "maxLength": 120 },
+        "availability": { "type": "string", "maxLength": 120 },
         "suggestedPrice": { "type": "number" },
         "currency": { "type": "string", "minLength": 3, "maxLength": 3, "pattern": "^[A-Z]{3}$" },
         "retailer": { "type": "string", "maxLength": 120 },

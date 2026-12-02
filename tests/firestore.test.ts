@@ -475,3 +475,16 @@ test('access requests and guardian roles do not allow self-grants or leak privat
   await assertSucceeds(getDoc(doc(requester, circlePath)));
   await assertFails(getDoc(doc(db('subject'), circlePath)));
 });
+
+
+test('private inbox stores editable product details without a recipient or event', async () => {
+  const owner = db('owner');
+  const ref = doc(owner, 'users/owner/gifts/gift');
+  await assertSucceeds(setDoc(ref, {
+    ...personalGift, isInbox: true, recipientIds: [], collectionIds: [], retailer: 'Test shop',
+    url: 'https://example.invalid/product', productCategory: 'Homeware', availability: 'In stock', ...times(),
+  }));
+  await assertSucceeds(updateDoc(ref, { availability: 'Backorder', updatedAt: serverTimestamp() }));
+  await assertFails(updateDoc(ref, { productCategory: ['Homeware'], updatedAt: serverTimestamp() }));
+  await assertFails(getDoc(doc(db('other'), ref.path)));
+});

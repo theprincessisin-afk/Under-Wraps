@@ -23,8 +23,7 @@ import { ShoppingListView } from './components/ShoppingListView';
 import { SignInScreen } from './components/SignInScreen';
 import { AppProvider, useApp } from './contexts/AppContext';
 import { useEmulators } from './lib/firebase';
-import type { GiftIdea } from './types/domain';
-import { extractProductLink } from './types/planning';
+import { productUrl, type GiftIdea } from './types/domain';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'home', label: 'Home', icon: Home },
@@ -85,7 +84,7 @@ const AppShell: React.FC<CaptureProps> = ({ pendingCapture, consumeCapture }) =>
     setCaptureUrl('');
     setEditingGift(null);
     setGiftDefaultPerson(opts?.personId ?? null);
-    setGiftDefaultInbox(Boolean(opts?.inbox));
+    setGiftDefaultInbox(opts?.inbox ?? (!opts?.personId && !opts?.collectionId));
     setGiftDefaultCollection(opts?.collectionId ?? null);
     setGiftModalOpen(true);
   };
@@ -282,7 +281,7 @@ export default function App() {
     if (!params.some((key) => incoming.searchParams.has(key))) return;
     const url = incoming.searchParams.get('captureUrl') ||
       incoming.searchParams.get('captureText')?.match(/https?:\/\/[^\s]+/)?.[0] || '';
-    setPendingCapture(extractProductLink(url)?.url ?? '');
+    setPendingCapture(productUrl(url) ?? '');
     params.forEach((key) => incoming.searchParams.delete(key));
     window.history.replaceState(window.history.state, '', incoming);
   }, []);

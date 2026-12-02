@@ -161,7 +161,7 @@ export const GiftsAndInboxView: React.FC<GiftsAndInboxViewProps> = ({
             type="button"
             onClick={() =>
               onOpenNewGift({
-                inbox: scopeTab === 'inbox',
+                inbox: scopeTab === 'all' ? undefined : scopeTab === 'inbox',
                 collectionId: collectionFilter !== 'all' ? collectionFilter : null,
               })
             }
@@ -303,7 +303,7 @@ export const GiftsAndInboxView: React.FC<GiftsAndInboxViewProps> = ({
           </p>
           <button
             type="button"
-            onClick={() => onOpenNewGift({ inbox: scopeTab === 'inbox' })}
+            onClick={() => onOpenNewGift({ inbox: scopeTab === 'all' ? undefined : scopeTab === 'inbox' })}
             className="inline-flex items-center gap-2 rounded-xl bg-[var(--uw-primary)] text-[var(--uw-primary-fg)] px-5 py-2.5 text-sm font-semibold min-h-[44px]"
           >
             <Plus className="w-4 h-4" />
@@ -408,6 +408,12 @@ export const GiftsAndInboxView: React.FC<GiftsAndInboxViewProps> = ({
                     </div>
                   </div>
                 </div>
+
+                {(gift.productCategory || gift.availability) && (
+                  <p className="text-xs text-[var(--uw-text-muted)] break-words">
+                    {[gift.productCategory, gift.availability].filter(Boolean).join(' · ')}
+                  </p>
+                )}
 
                 {gift.description && (
                   <p className="text-xs text-[var(--uw-text-muted)] line-clamp-2 leading-relaxed">
